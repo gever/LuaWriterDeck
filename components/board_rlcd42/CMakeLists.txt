@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "src/st7305_rlcd.c"
+        "src/rlcd_font.c"
+        "src/board_i2c.c"
+        "src/pcf85063_rtc.c"
+        "src/board_power.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        driver
+        esp_driver_gpio
+        esp_driver_spi
+        esp_driver_i2c
+        esp_lcd
+        esp_adc
+)

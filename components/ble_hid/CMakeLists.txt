@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+        "src/ble_hid_kbd.c"
+        "src/hid_keymap.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        bt
+        esp_hid
+        nvs_flash
+)

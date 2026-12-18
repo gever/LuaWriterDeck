@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LuaWriterDeck — Web-Serial Installer</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 680px;
+      margin: 3rem auto;
+      padding: 0 1.25rem;
+      line-height: 1.55;
+      color: #1a1a1a;
+    }
+    code {
+      background: #f2f2f2;
+      padding: 0.15rem 0.35rem;
+      border-radius: 4px;
+    }
+    .card {
+      border: 1px solid #d8d8d8;
+      border-radius: 8px;
+      padding: 1.25rem;
+      margin-top: 1.25rem;
+    }
+  </style>
+</head>
+<body>
+  <h1>LuaWriterDeck Web Installer</h1>
+  <p>Target hardware: <strong>Waveshare ESP32-S3-RLCD-4.2</strong> (16 MB Flash, 8 MB Octal PSRAM).</p>
+
+  <div class="card">
+    <p>Connect the device over USB-C using Chrome or Edge. If automatic bootloader entry fails, hold <code>BOOT</code>, plug in or power-cycle USB-C, then release <code>BOOT</code>.</p>
+    <esp-web-install-button manifest="manifest.json"></esp-web-install-button>
+  </div>
+
+  <p><small>Serve this directory over HTTPS or <code>http://localhost</code> after running <code>./scripts/package_web_flash.sh</code>.</small></p>
+</body>
+</html>
