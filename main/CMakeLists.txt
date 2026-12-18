@@ -9,5 +9,6 @@ idf_component_register(
         esp_partition
         board_rlcd42
         ble_hid
+        storage_fs
         lua_runtime
 )

@@ -15,6 +15,7 @@
 #include "nvs_flash.h"
 #include "pcf85063_rtc.h"
 #include "st7305_rlcd.h"
+#include "storage_fs.h"
 
 static const char *TAG = "lua_writer_deck";
 
@@ -96,6 +97,7 @@ void app_main(void)
 
     log_system_diagnostics();
 
+    ESP_ERROR_CHECK(storage_fs_init());
     ESP_ERROR_CHECK(rlcd_init(RLCD_ROTATION_LANDSCAPE));
 
     if (pcf85063_init() != ESP_OK) {

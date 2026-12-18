@@ -5,12 +5,15 @@ idf_component_register(
         ${LUA_CORE_SRCS}
         "src/lua_runtime.c"
         "src/lua_bindings.c"
+        "src/lua_text_fs_bindings.c"
     INCLUDE_DIRS
         "include"
         "lua"
     REQUIRES
         board_rlcd42
         ble_hid
+        storage_fs
+        text_engine
         esp_timer
 )
 

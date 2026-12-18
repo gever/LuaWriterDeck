@@ -38,6 +38,13 @@ typedef struct {
 static QueueHandle_t s_input_queue = NULL;
 static const rlcd_font_t *s_active_font = NULL;
 
+const rlcd_font_t *lua_bindings_active_font(void)
+{
+    return s_active_font ? s_active_font : rlcd_font_default();
+}
+
+void lua_register_text_fs_modules(lua_State *L);
+
 void lua_bindings_init_queue(void)
 {
     if (s_input_queue == NULL) {
@@ -505,4 +512,5 @@ void lua_register_board_modules(lua_State *L)
     luaL_newlib(L, sys_lib);     lua_setglobal(L, "sys");
     luaL_newlib(L, input_lib);   lua_setglobal(L, "input");
     luaL_newlib(L, ble_lib);     lua_setglobal(L, "ble");
+    lua_register_text_fs_modules(L);
 }

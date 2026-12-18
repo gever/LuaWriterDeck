@@ -1,0 +1,12 @@
+idf_component_register(
+    SRCS
+        "src/text_doc.c"
+        "src/text_wrap.c"
+        "src/text_search.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_rlcd42
+        storage_fs
+        esp_timer
+)
