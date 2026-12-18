@@ -85,7 +85,9 @@ static int l_fs_write_atomic(lua_State *L)
 static int l_fs_remove(lua_State *L)
 {
     const char *path = luaL_checkstring(L, 1);
-    lua_pushboolean(L, storage_remove(path) == ESP_OK);
+    bool recursive = lua_toboolean(L, 2);
+    esp_err_t err = recursive ? storage_remove_recursive(path) : storage_remove(path);
+    lua_pushboolean(L, err == ESP_OK);
     return 1;
 }
 

@@ -313,6 +313,62 @@ esp_err_t storage_remove(const char *path)
     return (unlink(path) == 0) ? ESP_OK : ESP_FAIL;
 }
 
+esp_err_t storage_remove_recursive(const char *path)
+{
+    if (path == NULL || path[0] == '\0' ||
+        strcmp(path, STORAGE_LFS_MOUNT) == 0 ||
+        strcmp(path, STORAGE_PROJECTS) == 0 ||
+        strcmp(path, STORAGE_STATE_DIR) == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!storage_exists(path)) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (!storage_is_dir(path)) {
+        return (unlink(path) == 0) ? ESP_OK : ESP_FAIL;
+    }
+
+    while (true) {
+        DIR *dir = opendir(path);
+        if (dir == NULL) {
+            return ESP_FAIL;
+        }
+        bool found_subdir = false;
+        char subdir[512];
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+                continue;
+            }
+            char child[512];
+            int n = snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
+            if (n <= 0 || (size_t)n >= sizeof(child)) {
+                closedir(dir);
+                return ESP_ERR_INVALID_SIZE;
+            }
+            if (storage_is_dir(child)) {
+                memcpy(subdir, child, (size_t)n + 1);
+                found_subdir = true;
+                break;
+            }
+            if (unlink(child) != 0) {
+                closedir(dir);
+                return ESP_FAIL;
+            }
+        }
+        closedir(dir);
+        if (!found_subdir) {
+            break;
+        }
+        esp_err_t err = storage_remove_recursive(subdir);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+
+    return (rmdir(path) == 0) ? ESP_OK : ESP_FAIL;
+}
+
 esp_err_t storage_rename(const char *old_path, const char *new_path)
 {
     if (old_path == NULL || new_path == NULL) {

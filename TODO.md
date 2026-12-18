@@ -12,13 +12,13 @@
   - Verify load time, `PageUp`/`PageDown` scrolling, typing latency at start/middle/end of a 447 KB file, `Ctrl+F` forward/backward search latency, `Ctrl+Z`/`Ctrl+Y` undo/redo, and boot-to-cursor resume after power cycle.
 - [x] **UTF-8 / Smart Punctuation Reduction:**
   - `test/Frankenstein.txt` replaced with clean Project Gutenberg `pg84.txt` via `curl`, and `text_doc_load()` now reduces UTF-8 BOM, smart quotes, em/en-dashes, ellipses, and Latin-1 accented letters in-place to plain ASCII.
-- [ ] **Search & Navigation Polish:**
-  - Benchmark `text_doc_find()` on 1–2 MB buffers and optimize with chunked piece-buffer scanning if needed.
-  - Add jump-to-percentage / jump-to-line (`Ctrl+G`) for navigating long manuscripts.
-  - Add key-repeat handling (or keyboard repeat passthrough) for held `Backspace` and arrow keys if BLE keyboards don't emit repeat reports.
+- [x] **Search & Navigation Polish:**
+  - `text_doc_find()` refactored to scan contiguous piece-table spans directly (`orig_buf`/`add_buf`) without per-byte `find_piece()` lookups, and verified on a 1.8 MB 1000-piece host benchmark.
+  - Added jump-to-percentage / jump-to-line (`Ctrl+G`) in `main/boot.lua`.
+  - Added software key-repeat handling (400 ms initial delay, 75 ms interval) in `main/boot.lua` for held `Backspace`, `Delete`, arrows, and `PageUp`/`PageDown`.
 - [ ] **File & Project Management Polish:**
-  - Add file/project rename and delete (with confirmation dialog) in the `Ctrl+O` browser.
-  - Verify `Ctrl+O` / `Ctrl+P` / `Ctrl+F` usability in both `landscape` and `portrait` orientations.
+  - [x] Added file/project rename (`^R`/`F2`) and delete (`Del`/`^D` with `y`/`n` confirmation and recursive directory removal in `storage_fs`) in the `Ctrl+O` browser, plus portrait/landscape footer prompt fitting.
+  - [ ] Verify `Ctrl+O` / `Ctrl+P` / `Ctrl+F` / `Ctrl+G` usability on hardware in both `landscape` and `portrait` orientations.
 
 ---
 

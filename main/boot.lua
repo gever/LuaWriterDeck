@@ -1,9 +1,10 @@
 -- LuaWriterDeck Goal 3: Novel-Scale Editor & Boot-to-Cursor Resume
 -- Shortcuts:
---   Ctrl+S       : Save now (auto-saves on 5s idle too)
+--   Ctrl+S       : Save now (auto-saves on 4s idle too)
 --   Ctrl+Z / Y   : Undo / Redo
 --   Ctrl+F / F3  : Find / Find Next (Shift+F3 Prev)
---   Ctrl+O       : Project & File Browser (Ctrl+N = New Project/File)
+--   Ctrl+G       : Goto line # or percentage (e.g. 420 or 50%)
+--   Ctrl+O       : Project & File Browser (^N=New ^R/F2=Rename Del=Delete)
 --   Ctrl+P       : Settings (Font picker, Rotation, BLE, Storage info)
 --   KEY short    : Cycle built-in fonts
 --   KEY long     : Toggle landscape (400x300) / portrait (300x400)
@@ -28,14 +29,15 @@ local state = {
     rotation = "landscape",
     doc = nil,
 
-    mode = "edit", -- "edit" | "find" | "browser" | "new_item" | "menu"
+    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu"
     status_msg = nil,
     status_until = 0,
     last_edit_ms = 0,
     session_dirty = false,
 
-    -- Find state
+    -- Find / Goto state
     find_query = "",
+    goto_query = "",
     match_pos = nil,
     match_len = 0,
 
@@ -45,6 +47,7 @@ local state = {
     browser_items = {},
     browser_idx = 1,
     browser_top = 1,
+    browser_target = nil,
     new_name = "",
 
     -- Menu state
@@ -114,6 +117,7 @@ local function keep_cursor_visible()
 end
 
 local function open_document(project, file, target_cursor, target_top_line)
+    local t0 = sys.uptime_ms()
     if state.doc and state.doc:dirty() then
         state.doc:save(state.path)
     end
@@ -138,6 +142,7 @@ local function open_document(project, file, target_cursor, target_top_line)
     state.match_len = 0
     keep_cursor_visible()
     save_session()
+    sys.log(string.format("Opened %s/%s (%d bytes) in %d ms", project, file, doc:len(), sys.uptime_ms() - t0))
     return true
 end
 
@@ -258,7 +263,7 @@ local function open_menu()
     state.mode = "menu"
 end
 
--- ==================== Search Logic ====================
+-- ==================== Search & Goto Logic ====================
 
 local function run_find(forward)
     if state.find_query == "" or not state.doc then return end
@@ -268,14 +273,17 @@ local function run_find(forward)
     elseif not forward and start > 0 then
         start = start - 1
     end
+    local t0 = sys.uptime_ms()
     local pos = state.doc:find(state.find_query, start, forward, false)
+    local elapsed = sys.uptime_ms() - t0
     if pos ~= nil then
         state.cursor = pos
         state.match_pos = pos
         state.match_len = #state.find_query
         state.goal_px = nil
+        state.session_dirty = true
         keep_cursor_visible()
-        set_status("Match @" .. tostring(pos), 1800)
+        set_status(string.format("Match @%d (%dms)", pos, elapsed), 1800)
     else
         state.match_pos = nil
         state.match_len = 0
@@ -283,7 +291,85 @@ local function run_find(forward)
     end
 end
 
+local function run_goto()
+    local q = (state.goto_query or ""):gsub("%s+", "")
+    state.mode = "edit"
+    if q == "" or not state.doc then return end
+
+    local pct_str = q:match("^(%d+)%%$")
+    if pct_str then
+        local pct = math.max(0, math.min(100, tonumber(pct_str)))
+        local dlen = state.doc:len()
+        state.cursor = math.floor(dlen * pct / 100)
+        state.goal_px = nil
+        state.match_pos = nil
+        state.session_dirty = true
+        keep_cursor_visible()
+        set_status(string.format("Goto %d%%", pct), 1500)
+        return
+    end
+
+    local line_str = q:match("^(%d+)$")
+    if line_str then
+        local total_lines = ensure_layout()
+        local target_line = math.max(1, math.min(total_lines, tonumber(line_str)))
+        local _, lstart = state.doc:line(target_line)
+        if lstart ~= nil then
+            state.cursor = lstart
+        end
+        state.goal_px = nil
+        state.match_pos = nil
+        state.session_dirty = true
+        keep_cursor_visible()
+        set_status(string.format("Line %d/%d", target_line, total_lines), 1500)
+        return
+    end
+
+    set_status("Enter line # or N%", 2000)
+end
+
 -- ==================== Rendering ====================
+
+local function truncate_to_width(s, max_w)
+    if display.measure(s) <= max_w then
+        return s
+    end
+    while #s > 3 and display.measure(s) > max_w do
+        s = s:sub(1, #s - 4) .. "..."
+    end
+    return s
+end
+
+local function draw_footer_prompt(prefix, value, hint, show_cursor)
+    local w = display.width()
+    local h = display.height()
+    local y = h - FOOTER_H + 3
+    local cursor_ch = show_cursor and "_" or ""
+    local max_w = w - PAD_X * 2
+    local hw = hint and display.measure(hint) or 0
+    local prompt_max_w = max_w
+
+    if hint and hw > 0 then
+        local full_w = display.measure(prefix .. value .. cursor_ch)
+        if full_w + hw + 12 <= max_w then
+            display.text(w - hw - PAD_X, y, hint, true)
+            prompt_max_w = max_w - hw - 12
+        end
+    end
+
+    local text = prefix .. value .. cursor_ch
+    if display.measure(text) > prompt_max_w then
+        local v = value
+        while #v > 1 and display.measure(prefix .. "..." .. v .. cursor_ch) > prompt_max_w do
+            v = v:sub(2)
+        end
+        text = prefix .. "..." .. v .. cursor_ch
+        if display.measure(text) > prompt_max_w then
+            text = truncate_to_width(prefix .. value .. cursor_ch, prompt_max_w)
+        end
+    end
+    display.text(PAD_X, y, text, true)
+end
 
 local function draw_status_bars(total_lines, cur_line)
     local w = display.width()
@@ -302,28 +388,29 @@ local function draw_status_bars(total_lines, cur_line)
     local right_hdr = string.format("%dw %s %d%%", wc, hhmm, pct)
     local rw = display.measure(right_hdr)
 
-    local left_hdr = state.project .. "/" .. state.file .. dirty_mark
-    local max_left_w = w - rw - 18
-    while #left_hdr > 3 and display.measure(left_hdr) > max_left_w do
-        left_hdr = left_hdr:sub(1, #left_hdr - 4) .. "..."
-    end
+    local left_hdr = truncate_to_width(state.project .. "/" .. state.file .. dirty_mark, w - rw - 18)
     display.text(PAD_X, 3, left_hdr, false)
     display.text(w - rw - PAD_X, 3, right_hdr, false)
 
     -- Bottom bar
     display.hline(0, h - FOOTER_H - 1, w, true)
     if state.mode == "find" then
-        local prompt = "Find: " .. state.find_query .. "_"
-        local hint = "Enter=Next ^F/Esc"
-        local hw = display.measure(hint)
-        display.text(PAD_X, h - FOOTER_H + 3, prompt, true)
-        if display.measure(prompt) + hw + 16 < w then
-            display.text(w - hw - PAD_X, h - FOOTER_H + 3, hint, true)
-        end
+        draw_footer_prompt("Find: ", state.find_query, (w >= 360) and "Enter=Next ^F/Esc" or "Enter/Esc", true)
+        return
+    elseif state.mode == "goto" then
+        draw_footer_prompt("Goto (line/%): ", state.goto_query, (w >= 360) and "Enter=Go Esc" or "Esc", true)
         return
     elseif state.mode == "new_item" then
-        local kind = (state.browser_level == "projects") and "New Project: " or "New File: "
-        display.text(PAD_X, h - FOOTER_H + 3, kind .. state.new_name .. "_", true)
+        local kind = (state.browser_level == "projects") and "New Proj: " or "New File: "
+        draw_footer_prompt(kind, state.new_name, nil, true)
+        return
+    elseif state.mode == "rename_item" then
+        local kind = (state.browser_level == "projects") and "Rename Proj: " or "Rename: "
+        draw_footer_prompt(kind, state.new_name, nil, true)
+        return
+    elseif state.mode == "confirm_delete" then
+        local tname = state.browser_target and state.browser_target.name or ""
+        draw_footer_prompt("Delete '" .. tname .. "'? ", "", "(y/n)", false)
         return
     end
 
@@ -344,7 +431,7 @@ local function draw_status_bars(total_lines, cur_line)
     if state.status_msg and sys.uptime_ms() < state.status_until then
         left_ftr = state.status_msg
     elseif state.mode == "browser" then
-        left_ftr = "Enter=Open ^N=New Esc=Back"
+        left_ftr = (w >= 360) and "Enter ^N=New ^R=Ren Del Esc" or "^N=New ^R=Ren Del Esc"
     elseif state.mode == "menu" then
         left_ftr = "Enter=Select Esc=Back"
     else
@@ -352,10 +439,13 @@ local function draw_status_bars(total_lines, cur_line)
     end
 
     local bw = display.measure(ble_label)
-    display.text(PAD_X, h - FOOTER_H + 3, left_ftr, true)
-    if display.measure(left_ftr) + bw + 12 < w then
+    local max_ftr_w = w - PAD_X * 2
+    local show_ble = display.measure(left_ftr) + bw + 12 <= max_ftr_w
+    if show_ble then
         display.text(w - bw - PAD_X, h - FOOTER_H + 3, ble_label, true)
+        max_ftr_w = max_ftr_w - bw - 12
     end
+    display.text(PAD_X, h - FOOTER_H + 3, truncate_to_width(left_ftr, max_ftr_w), true)
 end
 
 local function draw_list_overlay(title, items, sel_idx, top_idx)
@@ -364,7 +454,7 @@ local function draw_list_overlay(title, items, sel_idx, top_idx)
     display.set_font("mono-16")
     local row_h = 20
     local y = HEADER_H + 4
-    display.text(PAD_X, y, title, true)
+    display.text(PAD_X, y, truncate_to_width(title, w - PAD_X * 2), true)
     display.hline(PAD_X, y + 18, w - PAD_X * 2, true)
     y = y + 22
 
@@ -373,10 +463,7 @@ local function draw_list_overlay(title, items, sel_idx, top_idx)
     if sel_idx >= top_idx + max_rows then top_idx = sel_idx - max_rows + 1 end
 
     for i = top_idx, math.min(#items, top_idx + max_rows - 1) do
-        local label = items[i].label
-        while #label > 3 and display.measure(label) > (w - PAD_X * 2 - 8) do
-            label = label:sub(1, #label - 4) .. "..."
-        end
+        local label = truncate_to_width(items[i].label, w - PAD_X * 2 - 8)
         if i == sel_idx then
             display.rect(PAD_X, y, w - PAD_X * 2, row_h - 1, true, true)
             display.text(PAD_X + 4, y + 2, label, false)
@@ -391,7 +478,8 @@ end
 local function draw_editor()
     display.clear(false)
 
-    if state.mode == "browser" then
+    if state.mode == "browser" or state.mode == "new_item" or
+       state.mode == "rename_item" or state.mode == "confirm_delete" then
         draw_status_bars(1, 1)
         local title = (state.browser_level == "projects")
             and "Projects (/lfs/projects)"
@@ -507,6 +595,10 @@ local function handle_edit_key(ev)
             return true
         elseif k == "f" then
             state.mode = "find"
+            return true
+        elseif k == "g" then
+            state.goto_query = ""
+            state.mode = "goto"
             return true
         elseif k == "o" then
             open_browser()
@@ -648,6 +740,36 @@ local function handle_find_key(ev)
     return false
 end
 
+local function handle_goto_key(ev)
+    if ev.key == "Escape" or (ev.ctrl and ev.key == "g") then
+        state.mode = "edit"
+        return true
+    elseif ev.key == "Enter" or ev.key == "KP_Enter" then
+        run_goto()
+        return true
+    elseif ev.key == "Backspace" then
+        if #state.goto_query > 0 then
+            state.goto_query = state.goto_query:sub(1, #state.goto_query - 1)
+        end
+        return true
+    elseif ev.char ~= nil and not ev.ctrl and #state.goto_query < 12 then
+        if ev.char:match("^[%d%%]$") then
+            state.goto_query = state.goto_query .. ev.char
+            return true
+        end
+    end
+    return false
+end
+
+local function select_browser_item(name)
+    for i, item in ipairs(state.browser_items) do
+        if item.name == name then
+            state.browser_idx = i
+            return
+        end
+    end
+end
+
 local function handle_browser_key(ev)
     local k = ev.key
     if k == "Escape" then
@@ -657,6 +779,23 @@ local function handle_browser_key(ev)
         state.new_name = ""
         state.mode = "new_item"
         return true
+    elseif k == "F2" or (ev.ctrl and k == "r") then
+        local item = state.browser_items[state.browser_idx]
+        if item and not item.is_up then
+            state.browser_target = item
+            state.new_name = item.name
+            state.mode = "rename_item"
+            return true
+        end
+        return false
+    elseif k == "Delete" or (ev.ctrl and k == "d") then
+        local item = state.browser_items[state.browser_idx]
+        if item and not item.is_up then
+            state.browser_target = item
+            state.mode = "confirm_delete"
+            return true
+        end
+        return false
     elseif k == "Up" then
         if state.browser_idx > 1 then state.browser_idx = state.browser_idx - 1 end
         return true
@@ -667,6 +806,7 @@ local function handle_browser_key(ev)
         state.browser_level = "projects"
         state.browser_idx = 1
         refresh_browser()
+        select_browser_item(state.browser_project)
         return true
     elseif k == "Enter" or k == "KP_Enter" then
         local item = state.browser_items[state.browser_idx]
@@ -675,6 +815,7 @@ local function handle_browser_key(ev)
             state.browser_level = "projects"
             state.browser_idx = 1
             refresh_browser()
+            select_browser_item(state.browser_project)
         elseif item.is_dir then
             state.browser_level = "files"
             state.browser_project = item.name
@@ -684,6 +825,114 @@ local function handle_browser_key(ev)
             open_document(state.browser_project, item.name, 0, 1)
             state.mode = "edit"
         end
+        return true
+    end
+    return false
+end
+
+local function handle_rename_item_key(ev)
+    local k = ev.key
+    local item = state.browser_target
+    if k == "Escape" or not item then
+        state.browser_target = nil
+        state.mode = "browser"
+        return true
+    elseif k == "Backspace" then
+        if #state.new_name > 0 then
+            state.new_name = state.new_name:sub(1, #state.new_name - 1)
+        end
+        return true
+    elseif k == "Enter" or k == "KP_Enter" then
+        local name = state.new_name:gsub("[^%w%._%-]", "")
+        if #name > 0 and name ~= item.name then
+            if state.browser_level == "projects" then
+                local old_p = PROJECTS_ROOT .. "/" .. item.name
+                local new_p = PROJECTS_ROOT .. "/" .. name
+                if fs.exists(new_p) then
+                    set_status("Project already exists", 2200)
+                elseif fs.rename(old_p, new_p) then
+                    if state.project == item.name then
+                        state.project = name
+                        state.path = new_p .. "/" .. state.file
+                        save_session()
+                    end
+                    if state.browser_project == item.name then
+                        state.browser_project = name
+                    end
+                    refresh_browser()
+                    select_browser_item(name)
+                    set_status("Renamed project", 1800)
+                else
+                    set_status("Rename failed", 2200)
+                end
+            else
+                if not name:match("%.%w+$") then name = name .. ".txt" end
+                local dir = PROJECTS_ROOT .. "/" .. state.browser_project
+                local old_p = dir .. "/" .. item.name
+                local new_p = dir .. "/" .. name
+                if fs.exists(new_p) then
+                    set_status("File already exists", 2200)
+                elseif fs.rename(old_p, new_p) then
+                    if state.project == state.browser_project and state.file == item.name then
+                        state.file = name
+                        state.path = new_p
+                        save_session()
+                    end
+                    refresh_browser()
+                    select_browser_item(name)
+                    set_status("Renamed file", 1800)
+                else
+                    set_status("Rename failed", 2200)
+                end
+            end
+        end
+        state.browser_target = nil
+        state.mode = "browser"
+        return true
+    elseif ev.char ~= nil and not ev.ctrl and #state.new_name < 32 then
+        state.new_name = state.new_name .. ev.char
+        return true
+    end
+    return false
+end
+
+local function handle_confirm_delete_key(ev)
+    local k = ev.key
+    local item = state.browser_target
+    if not item or k == "Escape" or k == "n" then
+        state.browser_target = nil
+        state.mode = "browser"
+        return true
+    elseif k == "y" then
+        if state.browser_level == "projects" then
+            local target_p = PROJECTS_ROOT .. "/" .. item.name
+            if fs.remove(target_p, true) then
+                if state.project == item.name then
+                    state.doc = nil
+                    local fp, ff = find_fallback_doc()
+                    open_document(fp, ff, 0, 1)
+                end
+                refresh_browser()
+                set_status("Deleted project", 1800)
+            else
+                set_status("Delete failed", 2200)
+            end
+        else
+            local target_p = PROJECTS_ROOT .. "/" .. state.browser_project .. "/" .. item.name
+            if fs.remove(target_p, false) then
+                if state.project == state.browser_project and state.file == item.name then
+                    state.doc = nil
+                    local fp, ff = find_fallback_doc()
+                    open_document(fp, ff, 0, 1)
+                end
+                refresh_browser()
+                set_status("Deleted file", 1800)
+            else
+                set_status("Delete failed", 2200)
+            end
+        end
+        state.browser_target = nil
+        state.mode = "browser"
         return true
     end
     return false
@@ -785,9 +1034,52 @@ open_document(init_proj, init_file, tonumber(cfg.cursor) or 0, tonumber(cfg.top_
 sys.log(string.format("Resumed %s/%s cursor=%d len=%d", state.project, state.file, state.cursor, state.doc:len()))
 draw_editor()
 
+local REPEAT_DELAY_MS    = 400
+local REPEAT_INTERVAL_MS = 75
+local REPEATABLE_KEYS = {
+    Backspace = true,
+    Delete    = true,
+    Left      = true,
+    Right     = true,
+    Up        = true,
+    Down      = true,
+    PageUp    = true,
+    PageDown  = true,
+}
+
+local function dispatch_key(ev)
+    if state.mode == "edit" then
+        return handle_edit_key(ev)
+    elseif state.mode == "find" then
+        return handle_find_key(ev)
+    elseif state.mode == "goto" then
+        return handle_goto_key(ev)
+    elseif state.mode == "browser" then
+        return handle_browser_key(ev)
+    elseif state.mode == "new_item" then
+        return handle_new_item_key(ev)
+    elseif state.mode == "rename_item" then
+        return handle_rename_item_key(ev)
+    elseif state.mode == "confirm_delete" then
+        return handle_confirm_delete_key(ev)
+    elseif state.mode == "menu" then
+        return handle_menu_key(ev)
+    end
+    return false
+end
+
 local last_clock_draw = sys.uptime_ms()
+local held_key = nil
+local held_next_ms = 0
+
 while true do
-    local ev = input.poll(500)
+    local poll_ms = 500
+    if held_key ~= nil then
+        local rem = held_next_ms - sys.uptime_ms()
+        poll_ms = math.max(10, math.min(poll_ms, rem))
+    end
+
+    local ev = input.poll(poll_ms)
     local dirty_ui = false
 
     while ev ~= nil do
@@ -810,24 +1102,48 @@ while true do
                 dirty_ui = true
             end
         elseif ev.type == "ble" then
+            if ev.state ~= "connected" then
+                held_key = nil
+            end
             dirty_ui = true
-        elseif ev.type == "key" and ev.pressed then
-            if state.mode == "edit" then
-                dirty_ui = handle_edit_key(ev) or dirty_ui
-            elseif state.mode == "find" then
-                dirty_ui = handle_find_key(ev) or dirty_ui
-            elseif state.mode == "browser" then
-                dirty_ui = handle_browser_key(ev) or dirty_ui
-            elseif state.mode == "new_item" then
-                dirty_ui = handle_new_item_key(ev) or dirty_ui
-            elseif state.mode == "menu" then
-                dirty_ui = handle_menu_key(ev) or dirty_ui
+        elseif ev.type == "key" then
+            if ev.pressed then
+                dirty_ui = dispatch_key(ev) or dirty_ui
+                if REPEATABLE_KEYS[ev.key] and not ev.alt and state.mode ~= "confirm_delete" then
+                    if held_key and held_key.key == ev.key and held_key.ctrl == ev.ctrl and held_key.shift == ev.shift then
+                        held_next_ms = sys.uptime_ms() + REPEAT_INTERVAL_MS
+                    else
+                        held_key = {
+                            type = "key",
+                            key = ev.key,
+                            char = ev.char,
+                            code = ev.code,
+                            pressed = true,
+                            ctrl = ev.ctrl,
+                            shift = ev.shift,
+                            alt = ev.alt,
+                        }
+                        held_next_ms = sys.uptime_ms() + REPEAT_DELAY_MS
+                    end
+                else
+                    held_key = nil
+                end
+            else
+                if held_key ~= nil and (held_key.key == ev.key or held_key.code == ev.code) then
+                    held_key = nil
+                end
             end
         end
         ev = input.poll(0)
     end
 
     local now = sys.uptime_ms()
+    local repeated = false
+    if held_key ~= nil and now >= held_next_ms then
+        dirty_ui = dispatch_key(held_key) or dirty_ui
+        repeated = true
+    end
+
     -- Idle auto-save + cursor/scroll checkpoint after 4s of inactivity
     if state.doc and (state.doc:dirty() or state.session_dirty) and (now - state.last_edit_ms >= 4000) then
         if state.doc:dirty() then
@@ -840,6 +1156,10 @@ while true do
 
     if dirty_ui or (now - last_clock_draw >= 15000) then
         draw_editor()
-        last_clock_draw = now
+        last_clock_draw = sys.uptime_ms()
+    end
+
+    if repeated and held_key ~= nil then
+        held_next_ms = sys.uptime_ms() + REPEAT_INTERVAL_MS
     end
 end

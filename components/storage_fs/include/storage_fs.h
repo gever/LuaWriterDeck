@@ -37,6 +37,7 @@ esp_err_t storage_list_dir(const char *dir_path, storage_dir_entry_t **out_entri
 void storage_free_dir_list(storage_dir_entry_t *entries);
 
 esp_err_t storage_remove(const char *path);
+esp_err_t storage_remove_recursive(const char *path);
 esp_err_t storage_rename(const char *old_path, const char *new_path);
 
 #ifdef __cplusplus
