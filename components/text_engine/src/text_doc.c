@@ -365,6 +365,122 @@ void text_doc_destroy(text_doc_t *doc)
     free(doc);
 }
 
+static size_t emit_ascii(char *out, size_t w, const char *s)
+{
+    while (*s != '\0') {
+        out[w++] = *s++;
+    }
+    return w;
+}
+
+static size_t map_codepoint_ascii(uint32_t cp, char *out, size_t w)
+{
+    switch (cp) {
+    case 0x00A0: out[w++] = ' '; return w;
+    case 0x00AB:
+    case 0x00BB:
+    case 0x201C:
+    case 0x201D:
+    case 0x201E:
+    case 0x2033: out[w++] = '"'; return w;
+    case 0x2018:
+    case 0x2019:
+    case 0x201A:
+    case 0x2032: out[w++] = '\''; return w;
+    case 0x2010:
+    case 0x2011:
+    case 0x2012:
+    case 0x2013:
+    case 0x2212: out[w++] = '-'; return w;
+    case 0x2014:
+    case 0x2015: return emit_ascii(out, w, "--");
+    case 0x2026: return emit_ascii(out, w, "...");
+    case 0x2022: out[w++] = '*'; return w;
+    case 0x2122: return emit_ascii(out, w, "TM");
+    case 0x00C6: return emit_ascii(out, w, "AE");
+    case 0x00E6: return emit_ascii(out, w, "ae");
+    case 0x00DF: return emit_ascii(out, w, "ss");
+    case 0x0152: return emit_ascii(out, w, "OE");
+    case 0x0153: return emit_ascii(out, w, "oe");
+    default: break;
+    }
+
+    if (cp >= 0x00C0 && cp <= 0x00FF) {
+        static const char latin1_map[64] =
+            "AAAAAAACEEEEIIII"
+            "DNOOOOOxOUUUUYPs"
+            "aaaaaaaceeeeiiii"
+            "dnooooo/ouuuuypy";
+        out[w++] = latin1_map[cp - 0x00C0];
+        return w;
+    }
+
+    out[w++] = '?';
+    return w;
+}
+
+/*
+ * Normalize loaded text in-place: strip UTF-8 BOM & '\r', and reduce UTF-8
+ * punctuation / Latin-1 letters to plain ASCII. Every replacement is <= its
+ * UTF-8 byte length so in-place compaction never overflows `buf`.
+ */
+static size_t normalize_to_plain_ascii(char *buf, size_t len)
+{
+    size_t r = 0;
+    size_t w = 0;
+
+    if (len >= 3 && (uint8_t)buf[0] == 0xEF && (uint8_t)buf[1] == 0xBB && (uint8_t)buf[2] == 0xBF) {
+        r = 3;
+    }
+
+    while (r < len) {
+        uint8_t b = (uint8_t)buf[r];
+        if (b == '\r') {
+            r++;
+            continue;
+        }
+        if (b < 0x80) {
+            buf[w++] = (char)b;
+            r++;
+            continue;
+        }
+
+        uint32_t cp = 0;
+        size_t seq_len = 0;
+        if ((b & 0xE0) == 0xC0 && r + 1 < len && ((uint8_t)buf[r + 1] & 0xC0) == 0x80) {
+            cp = ((uint32_t)(b & 0x1F) << 6) | ((uint8_t)buf[r + 1] & 0x3F);
+            seq_len = 2;
+        } else if ((b & 0xF0) == 0xE0 && r + 2 < len &&
+                   ((uint8_t)buf[r + 1] & 0xC0) == 0x80 &&
+                   ((uint8_t)buf[r + 2] & 0xC0) == 0x80) {
+            cp = ((uint32_t)(b & 0x0F) << 12) |
+                 ((uint32_t)((uint8_t)buf[r + 1] & 0x3F) << 6) |
+                 ((uint8_t)buf[r + 2] & 0x3F);
+            seq_len = 3;
+        } else if ((b & 0xF8) == 0xF0 && r + 3 < len &&
+                   ((uint8_t)buf[r + 1] & 0xC0) == 0x80 &&
+                   ((uint8_t)buf[r + 2] & 0xC0) == 0x80 &&
+                   ((uint8_t)buf[r + 3] & 0xC0) == 0x80) {
+            cp = ((uint32_t)(b & 0x07) << 18) |
+                 ((uint32_t)((uint8_t)buf[r + 1] & 0x3F) << 12) |
+                 ((uint32_t)((uint8_t)buf[r + 2] & 0x3F) << 6) |
+                 ((uint8_t)buf[r + 3] & 0x3F);
+            seq_len = 4;
+        }
+
+        if (seq_len > 0) {
+            w = map_codepoint_ascii(cp, buf, w);
+            r += seq_len;
+        } else {
+            buf[w++] = '?';
+            r++;
+        }
+    }
+
+    buf[w] = '\0';
+    return w;
+}
+
 esp_err_t text_doc_load(text_doc_t *doc, const char *path)
 {
     if (doc == NULL || path == NULL) {
@@ -385,15 +501,7 @@ esp_err_t text_doc_load(text_doc_t *doc, const char *path)
         return err;
     }
 
-    /* Strip '\r' so Windows CRLF files render and edit cleanly */
-    size_t w = 0;
-    for (size_t r = 0; r < len; r++) {
-        if (buf[r] != '\r') {
-            buf[w++] = buf[r];
-        }
-    }
-    buf[w] = '\0';
-    len = w;
+    len = normalize_to_plain_ascii(buf, len);
 
     free(doc->orig_buf);
     doc->orig_buf = buf;
