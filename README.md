@@ -99,7 +99,7 @@ To make it easier to diagnose readability or glyph inconsistencies (rasterizatio
 - `set_pixel_unchecked(x, y, black)` writes directly into the 15,000-byte ST7305 framebuffer (`0` = black pixel, `1` = white pixel) using the controller's **2 × 4 pixel block** layout:
   - **Landscape (`400 × 300`):** `inv_y = 299 - y`, `index = (x >> 1) * 75 + (inv_y >> 2)`, `bit = 7 - (((inv_y & 3) << 1) | (x & 1))`.
   - **Portrait (`300 × 400`):** `index = (y >> 1) * 75 + (x >> 2)`, `bit = 7 - (((x & 3) << 1) | (y & 1))`.
-- `rlcd_flush()` transmits the full 15,000-byte buffer over SPI (`10 MHz`) with window `0x2A = [0x12, 0x2A]`, `0x2B = [0x00, 0xC7]`.
+- `rlcd_flush()` transmits the full 15,000-byte buffer over SPI (`10 MHz`) with window `0x2A = [0x12, 0x2A]`, `0x2B = [0x00, 0xC7]`, using double-buffered DMA (`s_fbs[2]` + `on_color_trans_done`) synchronized to the ST7305 `TE` V-blank signal (`GPIO 6`).
 
 ### Diagnosing Display Issues
 - **Font data (`scripts/gen_fonts.py`):** If straight UI lines/borders look crisp while specific glyphs appear misshapen, check the extracted PSF bitmap or `x_offset`/`y_offset` packing.
@@ -142,6 +142,26 @@ To make it easier to diagnose readability or glyph inconsistencies (rasterizatio
 ### Goal 5 — Wi-Fi HTTP PUT Sync, Power Management & Polish
 - Implement configurable Wi-Fi + **HTTP PUT** upload to a target IP address (manual trigger + background/idle sync queue).
 - Add device settings UI (Wi-Fi/IP config, BLE keyboard pairing, orientation toggle) and low-power sleep/wake with instant resume.
+
+---
+
+## Tearing Bug Analysis & Fix
+
+### Symptom
+During rapid typing, fast typers occasionally observed a momentary (`< 0.1 s`) visual artifact where a portion of the on-screen text appeared shifted upward, with different boundaries on each occurrence.
+
+### Root Causes
+1. **Single-Buffer CPU-vs-DMA Race (`st7305_rlcd.c`):**
+   - `rlcd_flush()` originally queued an asynchronous 15,000-byte SPI DMA transfer via `esp_lcd_panel_io_tx_color()` (taking ~12 ms at 10 MHz) and returned immediately without waiting for `on_color_trans_done` or swapping buffers.
+   - When a subsequent BLE HID keystroke arrived within `< 12 ms` (BLE connection intervals are typically `7.5–15 ms`), `draw_editor()` ran `display.clear(false)` (`memset(s_fb, 0xFF, 15000)`) and redrew lines top-to-bottom into the same `s_fb` buffer while SPI DMA was still actively clocking the previous frame out to the panel.
+   - Because `s_fb` is laid out column-by-column in landscape (`index = (x >> 1) * 75 + ((299 - y) >> 2)`) while `draw_editor()` renders row-by-row, the DMA sweep intersected the CPU's clear/redraw at arbitrary boundaries until the next clean flush settled.
+2. **Unsynchronized GRAM Writes (`RLCD_PIN_TE` Unused):**
+   - Although `board_pins.h` defines `RLCD_PIN_TE` (`GPIO 6`) and `st7305_init_sequence()` enables ST7305 Tearing Effect output (`0x35 = {0x00}`), `rlcd_flush()` never waited for the `TE` V-blank pulse before writing GRAM (`0x2C`).
+   - Rapid updates (especially across line wraps or vertical scrolling where text shifts up by `line_height`) could cross the ST7305's internal panel refresh scan mid-frame, momentarily displaying part of the unshifted frame alongside part of the shifted frame.
+
+### Fix (`components/board_rlcd42/src/st7305_rlcd.c`)
+- **Double-Buffered DMA + Completion Synchronization:** Allocated two 15,000-byte DMA-capable framebuffers (`s_fbs[2]`) and registered an `on_color_trans_done` ISR callback (`s_dma_done_sem`) so the CPU never clears or renders into a buffer currently owned by SPI DMA.
+- **TE V-Blank Synchronization:** Configured `RLCD_PIN_TE` (`GPIO 6`) with a rising-edge interrupt (`s_te_sem`), auto-probed at init, so `rlcd_flush()` aligns GRAM writes to the ST7305 vertical blanking window (with a 35 ms safety timeout).
 
 ---
 

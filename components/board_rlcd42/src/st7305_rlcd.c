@@ -5,19 +5,52 @@
 #include "board_pins.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 static const char *TAG = "st7305_rlcd";
 
 static esp_lcd_panel_io_handle_t s_io_handle = NULL;
+static uint8_t *s_fbs[2] = {NULL, NULL};
+static uint8_t s_draw_idx = 0;
 static uint8_t *s_fb = NULL;
+static SemaphoreHandle_t s_dma_done_sem = NULL;
+static SemaphoreHandle_t s_te_sem = NULL;
+static bool s_te_enabled = false;
 static rlcd_rotation_t s_rotation = RLCD_ROTATION_LANDSCAPE;
 static uint16_t s_width = 400;
 static uint16_t s_height = 300;
+
+IRAM_ATTR static bool on_color_trans_done(esp_lcd_panel_io_handle_t panel_io,
+                                          esp_lcd_panel_io_event_data_t *edata,
+                                          void *user_ctx)
+{
+    (void)panel_io;
+    (void)edata;
+    (void)user_ctx;
+    BaseType_t hpw = pdFALSE;
+    if (s_dma_done_sem != NULL) {
+        xSemaphoreGiveFromISR(s_dma_done_sem, &hpw);
+    }
+    return hpw == pdTRUE;
+}
+
+IRAM_ATTR static void te_gpio_isr(void *arg)
+{
+    (void)arg;
+    BaseType_t hpw = pdFALSE;
+    if (s_te_sem != NULL) {
+        xSemaphoreGiveFromISR(s_te_sem, &hpw);
+    }
+    if (hpw == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
 
 static void send_cmd(uint8_t cmd)
 {
@@ -134,6 +167,7 @@ esp_err_t rlcd_init(rlcd_rotation_t initial_rotation)
         .spi_mode = 0,
         .pclk_hz = RLCD_SPI_CLOCK_HZ,
         .trans_queue_depth = 10,
+        .on_color_trans_done = on_color_trans_done,
         .lcd_cmd_bits = 8,
         .lcd_param_bits = 8,
     };
@@ -153,22 +187,61 @@ esp_err_t rlcd_init(rlcd_rotation_t initial_rotation)
     ESP_ERROR_CHECK(gpio_config(&rst_cfg));
     gpio_set_level(RLCD_PIN_RST, 1);
 
-    /* Allocate 15 KB framebuffer in DMA-capable internal SRAM */
-    s_fb = (uint8_t *)heap_caps_malloc(RLCD_BUFFER_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (s_fb == NULL) {
+    s_dma_done_sem = xSemaphoreCreateBinary();
+    s_te_sem = xSemaphoreCreateBinary();
+    if (s_dma_done_sem == NULL || s_te_sem == NULL) {
+        ESP_LOGE(TAG, "Failed to create RLCD sync semaphores");
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreGive(s_dma_done_sem);
+
+    /* Allocate double-buffered 15 KB framebuffers in DMA-capable internal SRAM */
+    s_fbs[0] = (uint8_t *)heap_caps_malloc(RLCD_BUFFER_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (s_fbs[0] == NULL) {
         ESP_LOGE(TAG, "Failed to allocate %d-byte framebuffer", RLCD_BUFFER_BYTES);
         return ESP_ERR_NO_MEM;
     }
+    s_fbs[1] = (uint8_t *)heap_caps_malloc(RLCD_BUFFER_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (s_fbs[1] == NULL) {
+        ESP_LOGW(TAG, "Second framebuffer alloc failed; falling back to sync single-buffer");
+    } else {
+        memset(s_fbs[1], 0xFF, RLCD_BUFFER_BYTES);
+    }
+    s_draw_idx = 0;
+    s_fb = s_fbs[0];
 
     rlcd_fonts_init();
     rlcd_set_rotation(initial_rotation);
     st7305_init_sequence();
+
+    gpio_config_t te_cfg = {
+        .pin_bit_mask = (1ULL << RLCD_PIN_TE),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_POSEDGE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&te_cfg));
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err == ESP_OK || isr_err == ESP_ERR_INVALID_STATE) {
+        if (gpio_isr_handler_add(RLCD_PIN_TE, te_gpio_isr, NULL) == ESP_OK) {
+            xSemaphoreTake(s_te_sem, 0);
+            if (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(80)) == pdTRUE) {
+                s_te_enabled = true;
+            } else {
+                ESP_LOGW(TAG, "TE signal on GPIO%d not detected; flushing without VSYNC", RLCD_PIN_TE);
+            }
+        }
+    }
+
     rlcd_clear(false);
     err = rlcd_flush();
 
-    ESP_LOGI(TAG, "ST7305 RLCD initialized (%ux%u, %s)",
+    ESP_LOGI(TAG, "ST7305 RLCD initialized (%ux%u, %s, %s, TE=%s)",
              s_width, s_height,
-             s_rotation == RLCD_ROTATION_LANDSCAPE ? "landscape" : "portrait");
+             s_rotation == RLCD_ROTATION_LANDSCAPE ? "landscape" : "portrait",
+             s_fbs[1] ? "double-buf" : "single-buf",
+             s_te_enabled ? "on" : "off");
     return err;
 }
 
@@ -336,10 +409,42 @@ esp_err_t rlcd_flush(void)
     if (s_io_handle == NULL || s_fb == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+
+    /* Ensure any previous SPI DMA transfer has completed before swapping buffers */
+    if (s_dma_done_sem != NULL) {
+        xSemaphoreTake(s_dma_done_sem, portMAX_DELAY);
+    }
+
+    /* Align GRAM write to ST7305 vertical blanking edge when TE is active */
+    if (s_te_enabled && s_te_sem != NULL) {
+        xSemaphoreTake(s_te_sem, 0);
+        xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(35));
+    }
+
+    const uint8_t *tx_buf = s_fb;
     static const uint8_t r2a[] = {0x12, 0x2A};
     static const uint8_t r2b[] = {0x00, 0xC7};
     send_cmd_bytes(0x2A, r2a, sizeof(r2a));
     send_cmd_bytes(0x2B, r2b, sizeof(r2b));
     send_cmd(0x2C);
-    return esp_lcd_panel_io_tx_color(s_io_handle, -1, s_fb, RLCD_BUFFER_BYTES);
+
+    esp_err_t err = esp_lcd_panel_io_tx_color(s_io_handle, -1, tx_buf, RLCD_BUFFER_BYTES);
+    if (err != ESP_OK) {
+        if (s_dma_done_sem != NULL) {
+            xSemaphoreGive(s_dma_done_sem);
+        }
+        return err;
+    }
+
+    if (s_fbs[1] != NULL) {
+        s_draw_idx ^= 1U;
+        s_fb = s_fbs[s_draw_idx];
+        memcpy(s_fb, tx_buf, RLCD_BUFFER_BYTES);
+    } else if (s_dma_done_sem != NULL) {
+        /* Single-buffer fallback: wait for DMA so subsequent draws cannot overwrite tx_buf */
+        xSemaphoreTake(s_dma_done_sem, portMAX_DELAY);
+        xSemaphoreGive(s_dma_done_sem);
+    }
+
+    return ESP_OK;
 }
