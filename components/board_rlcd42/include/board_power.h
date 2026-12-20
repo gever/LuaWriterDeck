@@ -12,6 +12,7 @@ extern "C" {
 typedef enum {
     BOARD_BTN_KEY = 0,
     BOARD_BTN_BOOT = 1,
+    BOARD_BTN_KEY_BOOT = 2,
 } board_btn_id_t;
 
 typedef struct {

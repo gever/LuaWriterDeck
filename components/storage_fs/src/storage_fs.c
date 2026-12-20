@@ -376,3 +376,54 @@ esp_err_t storage_rename(const char *old_path, const char *new_path)
     }
     return (rename(old_path, new_path) == 0) ? ESP_OK : ESP_FAIL;
 }
+
+uint32_t storage_crc32(uint32_t crc, const void *data, size_t len)
+{
+    if (data == NULL || len == 0) {
+        return crc;
+    }
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t c = ~crc;
+    for (size_t i = 0; i < len; i++) {
+        c ^= p[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = (uint32_t)(-(int32_t)(c & 1U));
+            c = (c >> 1) ^ (0xEDB88320U & mask);
+        }
+    }
+    return ~c;
+}
+
+esp_err_t storage_file_crc32(const char *path, uint32_t *out_crc, size_t *out_size)
+{
+    if (path == NULL || out_crc == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    uint8_t buf[1024];
+    uint32_t crc = 0;
+    size_t total = 0;
+    while (true) {
+        size_t r = fread(buf, 1, sizeof(buf), f);
+        if (r > 0) {
+            crc = storage_crc32(crc, buf, r);
+            total += r;
+        }
+        if (r < sizeof(buf)) {
+            if (ferror(f)) {
+                fclose(f);
+                return ESP_FAIL;
+            }
+            break;
+        }
+    }
+    fclose(f);
+    *out_crc = crc;
+    if (out_size != NULL) {
+        *out_size = total;
+    }
+    return ESP_OK;
+}

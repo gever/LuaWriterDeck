@@ -98,6 +98,9 @@ void app_main(void)
     log_system_diagnostics();
 
     ESP_ERROR_CHECK(storage_fs_init());
+    if (storage_sd_init() != ESP_OK) {
+        ESP_LOGW(TAG, "Continuing without MicroSD card");
+    }
     ESP_ERROR_CHECK(rlcd_init(RLCD_ROTATION_LANDSCAPE));
 
     if (pcf85063_init() != ESP_OK) {

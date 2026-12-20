@@ -391,10 +391,16 @@ static int l_input_poll(lua_State *L)
     }
 
     if (evt.type == IN_EVT_BUTTON) {
+        const char *btn_name = "key";
+        if (evt.btn.id == BOARD_BTN_BOOT) {
+            btn_name = "boot";
+        } else if (evt.btn.id == BOARD_BTN_KEY_BOOT) {
+            btn_name = "key_boot";
+        }
         lua_createtable(L, 0, 3);
         lua_pushstring(L, "button");
         lua_setfield(L, -2, "type");
-        lua_pushstring(L, evt.btn.id == BOARD_BTN_KEY ? "key" : "boot");
+        lua_pushstring(L, btn_name);
         lua_setfield(L, -2, "button");
         lua_pushboolean(L, evt.btn.long_press);
         lua_setfield(L, -2, "long_press");

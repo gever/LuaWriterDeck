@@ -28,3 +28,8 @@
 #define BOARD_BAT_ADC_UNIT  ADC_UNIT_1
 #define BOARD_BAT_ADC_CHAN  ADC_CHANNEL_3
 #define BOARD_BAT_DIVIDER   3.0f
+
+/* MicroSD (TF) card slot via 1-bit SDMMC */
+#define BOARD_SD_PIN_CLK    GPIO_NUM_38
+#define BOARD_SD_PIN_CMD    GPIO_NUM_21
+#define BOARD_SD_PIN_D0     GPIO_NUM_39

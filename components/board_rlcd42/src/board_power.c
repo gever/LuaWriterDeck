@@ -22,6 +22,7 @@ typedef struct {
     board_btn_id_t id;
     bool was_down;
     bool long_fired;
+    bool chord_suppressed;
     uint32_t down_ticks;
 } btn_state_t;
 
@@ -33,17 +34,44 @@ static void button_poll_task(void *arg)
     };
     const TickType_t poll_ms = 25;
     const uint32_t long_press_ticks = pdMS_TO_TICKS(700);
+    const uint32_t chord_ticks = pdMS_TO_TICKS(80);
+    bool chord_active = false;
+    bool chord_fired = false;
+    uint32_t both_down_ticks = 0;
 
     while (true) {
         TickType_t now = xTaskGetTickCount();
+        bool key_down = (gpio_get_level(btns[0].pin) == 0);
+        bool boot_down = (gpio_get_level(btns[1].pin) == 0);
+
+        if (key_down && boot_down) {
+            if (!chord_active) {
+                chord_active = true;
+                chord_fired = false;
+                both_down_ticks = now;
+            } else if (!chord_fired && (now - both_down_ticks) >= chord_ticks) {
+                chord_fired = true;
+                btns[0].chord_suppressed = true;
+                btns[1].chord_suppressed = true;
+                if (s_btn_cb != NULL) {
+                    board_btn_event_t evt = {.id = BOARD_BTN_KEY_BOOT, .long_press = false};
+                    s_btn_cb(&evt, s_btn_ctx);
+                }
+            }
+        } else if (!key_down && !boot_down) {
+            chord_active = false;
+            chord_fired = false;
+        }
+
         for (size_t i = 0; i < 2; i++) {
-            bool down = (gpio_get_level(btns[i].pin) == 0);
+            bool down = (i == 0) ? key_down : boot_down;
             if (down && !btns[i].was_down) {
                 btns[i].was_down = true;
                 btns[i].long_fired = false;
                 btns[i].down_ticks = now;
             } else if (down && btns[i].was_down) {
-                if (!btns[i].long_fired && (now - btns[i].down_ticks) >= long_press_ticks) {
+                if (!btns[i].chord_suppressed && !chord_active &&
+                    !btns[i].long_fired && (now - btns[i].down_ticks) >= long_press_ticks) {
                     btns[i].long_fired = true;
                     if (s_btn_cb != NULL) {
                         board_btn_event_t evt = {.id = btns[i].id, .long_press = true};
@@ -51,7 +79,8 @@ static void button_poll_task(void *arg)
                     }
                 }
             } else if (!down && btns[i].was_down) {
-                if (!btns[i].long_fired && (now - btns[i].down_ticks) >= pdMS_TO_TICKS(30)) {
+                if (!btns[i].chord_suppressed && !btns[i].long_fired &&
+                    (now - btns[i].down_ticks) >= pdMS_TO_TICKS(30)) {
                     if (s_btn_cb != NULL) {
                         board_btn_event_t evt = {.id = btns[i].id, .long_press = false};
                         s_btn_cb(&evt, s_btn_ctx);
@@ -59,6 +88,7 @@ static void button_poll_task(void *arg)
                 }
                 btns[i].was_down = false;
                 btns[i].long_fired = false;
+                btns[i].chord_suppressed = false;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(poll_ms));

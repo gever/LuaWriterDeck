@@ -1,17 +1,22 @@
--- LuaWriterDeck Goal 3: Novel-Scale Editor & Boot-to-Cursor Resume
+-- LuaWriterDeck Goal 4: WAL, MicroSD Mirroring & USB-C Drive Mode
 -- Shortcuts:
---   Ctrl+S       : Save now (auto-saves on 4s idle too)
+--   Ctrl+S       : Save now (auto-saves on 4s idle too; WAL logs every edit)
 --   Ctrl+Z / Y   : Undo / Redo
 --   Ctrl+F / F3  : Find / Find Next (Shift+F3 Prev)
 --   Ctrl+G       : Goto line # or percentage (e.g. 420 or 50%)
 --   Ctrl+O       : Project & File Browser (^N=New ^R/F2=Rename Del=Delete)
---   Ctrl+P       : Settings (Font picker, Rotation, BLE, Storage info)
+--   Ctrl+P       : Settings (Font, Rotation, BLE, SD, USB-C Drive, Storage)
+--   Ctrl+U       : Toggle USB-C Drive Mode (also KEY+BOOT button chord)
 --   KEY short    : Cycle built-in fonts
 --   KEY long     : Toggle landscape (400x300) / portrait (300x400)
 --   BOOT short   : Scan & pair BLE HID keyboard
 
 local PROJECTS_ROOT = "/lfs/projects"
 local SESSION_PATH  = "/lfs/.state/session.cfg"
+local WAL_PATH      = "/lfs/.state/journal.wal"
+local SNAPSHOT_INTERVAL_MS = 300000 -- 5 minutes
+local SNAPSHOT_MAX_KEEP    = 20
+local DELETE_SNAPSHOT_BYTES = 64
 local HEADER_H = 22
 local FOOTER_H = 22
 local PAD_X    = 6
@@ -29,11 +34,15 @@ local state = {
     rotation = "landscape",
     doc = nil,
 
-    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu"
+    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "usb_msc"
     status_msg = nil,
     status_until = 0,
     last_edit_ms = 0,
+    last_snapshot_ms = 0,
+    delete_burst_bytes = 0,
+    delete_burst_snapped = false,
     session_dirty = false,
+    usb_attached_last = false,
 
     -- Find / Goto state
     find_query = "",
@@ -116,10 +125,94 @@ local function keep_cursor_visible()
     end
 end
 
+local function rtc_timestamp_str()
+    local t = rtc.get()
+    if t and t.valid then
+        return string.format("%04d%02d%02d-%02d%02d%02d",
+            t.year, t.month, t.day, t.hour, t.min, t.sec)
+    end
+    return string.format("boot-%08d", math.floor(sys.uptime_ms() / 1000))
+end
+
+local function maybe_snapshot_doc(doc, project, file, force)
+    if not sd.mounted() or not doc then return end
+    local now = sys.uptime_ms()
+    if not force and (now - state.last_snapshot_ms < SNAPSHOT_INTERVAL_MS) then
+        return
+    end
+    if sd.snapshot_doc(doc, project, file, rtc_timestamp_str(), SNAPSHOT_MAX_KEEP) then
+        state.last_snapshot_ms = now
+    end
+end
+
+local function enter_usb_drive_mode()
+    if state.mode == "usb_msc" then return true end
+    if not sd.mounted() and not sd.mount() then
+        set_status("No MicroSD card", 2500)
+        return false
+    end
+    set_status("Preparing USB Drive...", 5000)
+    if state.doc and state.doc:dirty() then
+        save_current_doc(true, true)
+    else
+        save_session()
+    end
+    sd.mirror_all()
+    local ok, err = usb.msc_enter()
+    if not ok then
+        set_status("USB err: " .. tostring(err), 3000)
+        return false
+    end
+    state.usb_attached_last = false
+    state.mode = "usb_msc"
+    return true
+end
+
+local function exit_usb_drive_mode()
+    if state.mode ~= "usb_msc" then return false end
+    local rel = state.project .. "/" .. state.file
+    local ok, upd, add, active_chg = usb.msc_exit(rel)
+    state.mode = "edit"
+    if active_chg then
+        open_document(state.project, state.file, state.cursor, state.top_line)
+    end
+    if not ok then
+        set_status("SD remount err", 3000)
+    elseif (upd or 0) > 0 or (add or 0) > 0 then
+        set_status(string.format("USB Sync: %d upd, %d new", upd or 0, add or 0), 3000)
+    else
+        set_status("USB Drive exited", 2000)
+    end
+    return true
+end
+
+local function save_current_doc(quiet, force_snap)
+    if not state.doc then return end
+    if state.doc:save(state.path) then
+        save_session()
+        state.delete_burst_bytes = 0
+        state.delete_burst_snapped = false
+        if sd.mounted() then
+            sd.mirror_file(state.project, state.file)
+            local now = sys.uptime_ms()
+            if force_snap or (now - state.last_snapshot_ms >= SNAPSHOT_INTERVAL_MS) then
+                if sd.snapshot_file(state.project, state.file, rtc_timestamp_str(), SNAPSHOT_MAX_KEEP) then
+                    state.last_snapshot_ms = now
+                end
+            end
+        end
+        if not quiet then
+            set_status("Saved (" .. tostring(state.doc:word_count()) .. "w)", 2000)
+        end
+    else
+        set_status("Save failed!", 3000)
+    end
+end
+
 local function open_document(project, file, target_cursor, target_top_line)
     local t0 = sys.uptime_ms()
     if state.doc and state.doc:dirty() then
-        state.doc:save(state.path)
+        save_current_doc(true, true)
     end
     local dir = PROJECTS_ROOT .. "/" .. project
     if not fs.is_dir(dir) then
@@ -131,31 +224,39 @@ local function open_document(project, file, target_cursor, target_top_line)
         set_status("Open err: " .. tostring(err), 3000)
         return false
     end
+
+    doc:set_wal(WAL_PATH, full)
+    local wal_path_target, wal_recs = text.wal_inspect(WAL_PATH)
+    local recovered_ops = 0
+    local recovered_cursor = nil
+    if wal_path_target == full and wal_recs and wal_recs > 0 then
+        local ops, lcur = doc:wal_replay(WAL_PATH)
+        if ops and ops > 0 then
+            recovered_ops = ops
+            recovered_cursor = lcur
+        end
+    end
+
     state.project = project
     state.file = file
     state.path = full
     state.doc = doc
-    state.cursor = math.max(0, math.min(target_cursor or 0, doc:len()))
+    state.cursor = math.max(0, math.min(recovered_cursor or target_cursor or 0, doc:len()))
     state.top_line = target_top_line or 1
     state.goal_px = nil
     state.match_pos = nil
     state.match_len = 0
+    state.delete_burst_bytes = 0
+    state.delete_burst_snapped = false
     keep_cursor_visible()
-    save_session()
+    if recovered_ops > 0 then
+        save_current_doc(true, true)
+        set_status("WAL recovered " .. tostring(recovered_ops) .. " edit(s)", 3000)
+    else
+        save_session()
+    end
     sys.log(string.format("Opened %s/%s (%d bytes) in %d ms", project, file, doc:len(), sys.uptime_ms() - t0))
     return true
-end
-
-local function save_current_doc(quiet)
-    if not state.doc then return end
-    if state.doc:save(state.path) then
-        save_session()
-        if not quiet then
-            set_status("Saved (" .. tostring(state.doc:word_count()) .. "w)", 2000)
-        end
-    else
-        set_status("Save failed!", 3000)
-    end
 end
 
 local function find_fallback_doc()
@@ -249,12 +350,37 @@ local function open_menu()
         label = "  BLE: Forget Paired Keyboards",
         action = "ble_forget",
     }
+    state.menu_items[#state.menu_items + 1] = {
+        label = "  USB-C Drive Mode (SD Card)",
+        action = "usb_msc",
+    }
+    if sd.mounted() then
+        state.menu_items[#state.menu_items + 1] = {
+            label = "  SD: Mirror & Snapshot Now",
+            action = "sd_sync",
+        }
+    else
+        state.menu_items[#state.menu_items + 1] = {
+            label = "  SD: Mount MicroSD Card",
+            action = "sd_mount",
+        }
+    end
     local total_b, used_b = fs.info()
     local mem = sys.free_mem()
+    local sd_str = "SD:none"
+    if sd.mounted() then
+        local sd_tot, sd_free = sd.info()
+        if sd_tot and sd_free then
+            sd_str = string.format("SD:%dMfree", math.floor(sd_free / (1024 * 1024)))
+        else
+            sd_str = "SD:ok"
+        end
+    end
     state.menu_items[#state.menu_items + 1] = {
-        label = string.format("  Storage: %d/%d KB | PSRAM: %d KB",
+        label = string.format("  LFS:%d/%dK | %s | PS:%dK",
             math.floor((used_b or 0) / 1024),
             math.floor((total_b or 0) / 1024),
+            sd_str,
             math.floor((mem.psram or 0) / 1024)),
         action = "noop",
     }
@@ -434,6 +560,8 @@ local function draw_status_bars(total_lines, cur_line)
         left_ftr = (w >= 360) and "Enter ^N=New ^R=Ren Del Esc" or "^N=New ^R=Ren Del Esc"
     elseif state.mode == "menu" then
         left_ftr = "Enter=Select Esc=Back"
+    elseif state.mode == "usb_msc" then
+        left_ftr = "Esc / Ctrl+U / KEY = Exit"
     else
         left_ftr = string.format("L%d/%d %s", cur_line, total_lines, state.font_id)
     end
@@ -490,6 +618,25 @@ local function draw_editor()
     elseif state.mode == "menu" then
         draw_status_bars(1, 1)
         state.menu_top = draw_list_overlay("Settings & Fonts", state.menu_items, state.menu_idx, state.menu_top)
+        display.flush()
+        return
+    elseif state.mode == "usb_msc" then
+        draw_status_bars(1, 1)
+        local w = display.width()
+        display.set_font("mono-16")
+        local st = usb.msc_status()
+        local y = HEADER_H + 14
+        display.text(PAD_X, y, "USB-C Drive Mode (MicroSD)", true)
+        display.hline(PAD_X, y + 18, w - PAD_X * 2, true)
+        y = y + 30
+        local link_msg = st.attached and "Status: Host PC Connected" or "Status: Connect USB-C to PC"
+        display.text(PAD_X, y, truncate_to_width(link_msg, w - PAD_X * 2), true)
+        y = y + 24
+        display.text(PAD_X, y, truncate_to_width("Edits paused; SD exposed as drive.", w - PAD_X * 2), true)
+        y = y + 22
+        display.text(PAD_X, y, truncate_to_width("Eject safely on PC, or press", w - PAD_X * 2), true)
+        y = y + 20
+        display.text(PAD_X, y, truncate_to_width("Esc / Ctrl+U / KEY to sync & exit.", w - PAD_X * 2), true)
         display.flush()
         return
     end
@@ -606,6 +753,9 @@ local function handle_edit_key(ev)
         elseif k == "p" then
             open_menu()
             return true
+        elseif k == "u" then
+            enter_usb_drive_mode()
+            return true
         elseif k == "Left" then
             state.cursor = state.doc:prev_word(state.cursor)
             state.goal_px = nil
@@ -635,6 +785,8 @@ local function handle_edit_key(ev)
         state.cursor = state.cursor + 1
         state.goal_px = nil
         state.match_pos = nil
+        state.delete_burst_bytes = 0
+        state.delete_burst_snapped = false
         state.last_edit_ms = sys.uptime_ms()
         state.session_dirty = true
         keep_cursor_visible()
@@ -646,6 +798,8 @@ local function handle_edit_key(ev)
         state.doc:insert(state.cursor, "\n")
         state.cursor = state.cursor + 1
         state.goal_px = nil
+        state.delete_burst_bytes = 0
+        state.delete_burst_snapped = false
         state.last_edit_ms = sys.uptime_ms()
         state.session_dirty = true
         keep_cursor_visible()
@@ -653,11 +807,18 @@ local function handle_edit_key(ev)
         state.doc:insert(state.cursor, "\t")
         state.cursor = state.cursor + 1
         state.goal_px = nil
+        state.delete_burst_bytes = 0
+        state.delete_burst_snapped = false
         state.last_edit_ms = sys.uptime_ms()
         state.session_dirty = true
         keep_cursor_visible()
     elseif k == "Backspace" then
         if state.cursor > 0 then
+            state.delete_burst_bytes = state.delete_burst_bytes + 1
+            if state.delete_burst_bytes >= DELETE_SNAPSHOT_BYTES and not state.delete_burst_snapped then
+                maybe_snapshot_doc(state.doc, state.project, state.file, true)
+                state.delete_burst_snapped = true
+            end
             state.doc:delete(state.cursor - 1, 1)
             state.cursor = state.cursor - 1
             state.goal_px = nil
@@ -668,6 +829,11 @@ local function handle_edit_key(ev)
         end
     elseif k == "Delete" then
         if state.cursor < state.doc:len() then
+            state.delete_burst_bytes = state.delete_burst_bytes + 1
+            if state.delete_burst_bytes >= DELETE_SNAPSHOT_BYTES and not state.delete_burst_snapped then
+                maybe_snapshot_doc(state.doc, state.project, state.file, true)
+                state.delete_burst_snapped = true
+            end
             state.doc:delete(state.cursor, 1)
             state.goal_px = nil
             state.match_pos = nil
@@ -851,6 +1017,7 @@ local function handle_rename_item_key(ev)
                 if fs.exists(new_p) then
                     set_status("Project already exists", 2200)
                 elseif fs.rename(old_p, new_p) then
+                    sd.sync_rename(item.name, name)
                     if state.project == item.name then
                         state.project = name
                         state.path = new_p .. "/" .. state.file
@@ -873,6 +1040,8 @@ local function handle_rename_item_key(ev)
                 if fs.exists(new_p) then
                     set_status("File already exists", 2200)
                 elseif fs.rename(old_p, new_p) then
+                    sd.sync_rename(state.browser_project .. "/" .. item.name,
+                                   state.browser_project .. "/" .. name)
                     if state.project == state.browser_project and state.file == item.name then
                         state.file = name
                         state.path = new_p
@@ -907,6 +1076,7 @@ local function handle_confirm_delete_key(ev)
         if state.browser_level == "projects" then
             local target_p = PROJECTS_ROOT .. "/" .. item.name
             if fs.remove(target_p, true) then
+                sd.sync_delete(item.name, true)
                 if state.project == item.name then
                     state.doc = nil
                     local fp, ff = find_fallback_doc()
@@ -920,6 +1090,7 @@ local function handle_confirm_delete_key(ev)
         else
             local target_p = PROJECTS_ROOT .. "/" .. state.browser_project .. "/" .. item.name
             if fs.remove(target_p, false) then
+                sd.sync_delete(state.browser_project .. "/" .. item.name, false)
                 if state.project == state.browser_project and state.file == item.name then
                     state.doc = nil
                     local fp, ff = find_fallback_doc()
@@ -1006,6 +1177,21 @@ local function handle_menu_key(ev)
         elseif item.action == "ble_forget" then
             ble.forget()
             state.mode = "edit"
+        elseif item.action == "usb_msc" then
+            enter_usb_drive_mode()
+        elseif item.action == "sd_sync" then
+            save_current_doc(true, true)
+            local copied = sd.mirror_all()
+            state.mode = "edit"
+            set_status("SD synced (" .. tostring(copied or 0) .. " files)", 2200)
+        elseif item.action == "sd_mount" then
+            state.mode = "edit"
+            if sd.mount() then
+                local copied = sd.mirror_all()
+                set_status("SD mounted (" .. tostring(copied or 0) .. " synced)", 2200)
+            else
+                set_status("No MicroSD card", 2200)
+            end
         end
         return true
     end
@@ -1027,10 +1213,21 @@ end
 
 local init_proj = cfg.project
 local init_file = cfg.file
+local wal_doc_path, wal_recs = text.wal_inspect(WAL_PATH)
+if wal_doc_path and wal_recs and wal_recs > 0 and fs.exists(wal_doc_path) then
+    local wp, wf = wal_doc_path:match("^/lfs/projects/([^/]+)/([^/]+)$")
+    if wp and wf then
+        init_proj = wp
+        init_file = wf
+    end
+end
 if not init_proj or not init_file or not fs.exists(PROJECTS_ROOT .. "/" .. init_proj .. "/" .. init_file) then
     init_proj, init_file = find_fallback_doc()
 end
 open_document(init_proj, init_file, tonumber(cfg.cursor) or 0, tonumber(cfg.top_line) or 1)
+if sd.mounted() then
+    sd.mirror_all()
+end
 sys.log(string.format("Resumed %s/%s cursor=%d len=%d", state.project, state.file, state.cursor, state.doc:len()))
 draw_editor()
 
@@ -1064,6 +1261,12 @@ local function dispatch_key(ev)
         return handle_confirm_delete_key(ev)
     elseif state.mode == "menu" then
         return handle_menu_key(ev)
+    elseif state.mode == "usb_msc" then
+        if ev.key == "Escape" or (ev.ctrl and ev.key == "u") then
+            exit_usb_drive_mode()
+            return true
+        end
+        return false
     end
     return false
 end
@@ -1084,22 +1287,33 @@ while true do
 
     while ev ~= nil do
         if ev.type == "button" then
-            if ev.button == "key" then
-                if ev.long_press then
+            if ev.button == "key_boot" then
+                if state.mode == "usb_msc" then
+                    exit_usb_drive_mode()
+                else
+                    enter_usb_drive_mode()
+                end
+                dirty_ui = true
+            elseif ev.button == "key" then
+                if state.mode == "usb_msc" then
+                    exit_usb_drive_mode()
+                elseif ev.long_press then
                     toggle_rotation()
                 else
                     cycle_font()
                 end
                 dirty_ui = true
             elseif ev.button == "boot" then
-                if ev.long_press then
-                    ble.forget()
-                    set_status("BLE bonds cleared", 2000)
-                else
-                    ble.scan(6)
-                    set_status("Scanning BLE...", 2500)
+                if state.mode ~= "usb_msc" then
+                    if ev.long_press then
+                        ble.forget()
+                        set_status("BLE bonds cleared", 2000)
+                    else
+                        ble.scan(6)
+                        set_status("Scanning BLE...", 2500)
+                    end
+                    dirty_ui = true
                 end
-                dirty_ui = true
             end
         elseif ev.type == "ble" then
             if ev.state ~= "connected" then
@@ -1138,16 +1352,31 @@ while true do
     end
 
     local now = sys.uptime_ms()
+    if state.mode == "usb_msc" then
+        local st = usb.msc_status()
+        if st.ejected then
+            exit_usb_drive_mode()
+            dirty_ui = true
+        elseif st.attached ~= state.usb_attached_last then
+            state.usb_attached_last = st.attached
+            dirty_ui = true
+        end
+    end
+
     local repeated = false
     if held_key ~= nil and now >= held_next_ms then
         dirty_ui = dispatch_key(held_key) or dirty_ui
         repeated = true
     end
 
+    if state.mode ~= "usb_msc" and state.doc and state.doc:dirty() and (now - state.last_edit_ms >= 500) then
+        state.doc:wal_sync()
+    end
+
     -- Idle auto-save + cursor/scroll checkpoint after 4s of inactivity
-    if state.doc and (state.doc:dirty() or state.session_dirty) and (now - state.last_edit_ms >= 4000) then
+    if state.mode ~= "usb_msc" and state.doc and (state.doc:dirty() or state.session_dirty) and (now - state.last_edit_ms >= 4000) then
         if state.doc:dirty() then
-            save_current_doc(true)
+            save_current_doc(true, false)
             dirty_ui = true
         else
             save_session()

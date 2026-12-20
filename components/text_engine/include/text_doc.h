@@ -18,6 +18,26 @@ void text_doc_destroy(text_doc_t *doc);
 
 esp_err_t text_doc_load(text_doc_t *doc, const char *path);
 esp_err_t text_doc_save_atomic(text_doc_t *doc, const char *path);
+/** Allocate a PSRAM buffer containing the full normalized document text (caller must free). */
+esp_err_t text_doc_export_buf(const text_doc_t *doc, char **out_buf, size_t *out_len);
+
+/* ==================== Write-Ahead Journal (WAL) ==================== */
+
+/** Bind a WAL file path to `doc` (creates lazily on first edit). */
+void text_doc_set_wal(text_doc_t *doc, const char *wal_path, const char *doc_path);
+/** Flush and fsync any pending WAL records to Flash. */
+esp_err_t text_doc_wal_sync(text_doc_t *doc);
+/** Close and remove the bound WAL file. */
+void text_doc_wal_clear(text_doc_t *doc);
+
+/** Inspect a WAL file without applying it; returns ESP_OK if header is valid. */
+esp_err_t text_doc_wal_inspect(const char *wal_path,
+                               char *out_doc_path, size_t doc_path_cap,
+                               size_t *out_rec_count);
+
+/** Replay valid WAL records onto an already-loaded `doc`. */
+esp_err_t text_doc_wal_replay(text_doc_t *doc, const char *wal_path,
+                              size_t *out_ops, size_t *out_last_cursor);
 
 size_t text_doc_len(const text_doc_t *doc);
 bool text_doc_dirty(const text_doc_t *doc);

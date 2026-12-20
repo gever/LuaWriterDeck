@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "rlcd_font.h"
 #include "text_doc.h"
@@ -76,6 +77,17 @@ struct text_doc {
     const rlcd_font_t *wrap_font;
     uint16_t wrap_width_px;
     uint32_t wrap_seq;
+
+    /* Write-ahead journal (WAL) */
+    char wal_path[256];
+    char doc_path[256];
+    FILE *wal_fp;
+    uint32_t base_len;
+    uint32_t base_crc;
+    bool wal_replaying;
+    bool wal_dirty_fsync;
+    uint32_t wal_ops_since_fsync;
+    uint64_t wal_last_fsync_ms;
 };
 
 void *text_psram_malloc(size_t sz);

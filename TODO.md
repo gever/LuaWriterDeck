@@ -3,11 +3,12 @@
 ## Completed So Far
 - **Goal 1:** ESP-IDF v5.5.2 scaffold for `ESP32-S3-WROOM-1-N16R8` (16 MB Flash, 8 MB Octal PSRAM), 16 MB partition layout (`partitions.csv`), and Web-Serial merged image packaging (`scripts/package_web_flash.sh`).
 - **Goal 2:** ST7305 RLCD driver (landscape `400×300` default + `300×400` portrait), 9 pre-rendered PSF/PCF bitmap fonts (`mono-20b` default, `mono-16` status bar), PCF85063 RTC, battery ADC, `KEY`/`BOOT` buttons, embedded Lua 5.4.9 in PSRAM, and direct NimBLE HOGP BLE keyboard client with NVS bonding and idle-sleep auto-reconnect.
-- **Goal 3 (In QA):** LittleFS mounted at `/lfs`, PSRAM piece-table `text_engine` with word-burst undo/redo, paragraph-local word-wrap cache, optimized piece-span forward/backward search, `Ctrl+G` jump-to-line/percentage, software key repeat, `Ctrl+O` project/file browser (create, rename, delete), `USER_GUIDE.md`, double-buffered TE-synced RLCD flush, and preloaded `Frankenstein.txt` (447 KB) test novel.
+- **Goal 3 (QA Passed):** LittleFS mounted at `/lfs`, PSRAM piece-table `text_engine` with word-burst undo/redo, paragraph-local word-wrap cache, optimized piece-span forward/backward search, `Ctrl+G` jump-to-line/percentage, software key repeat, `Ctrl+O` project/file browser (create, rename, delete), `USER_GUIDE.md`, double-buffered TE-synced RLCD flush, and preloaded `Frankenstein.txt` (447 KB) test novel.
+- **Goal 4 (Implemented, Pending Hardware QA):** WAL crash-recovery journal (`/lfs/.state/journal.wal`), 1-bit SDMMC MicroSD FAT32 mount (`/sdcard`), project mirroring + RTC-timestamped rolling backups (`/sdcard/.backups/`), and `KEY+BOOT` / `Ctrl+U` TinyUSB MSC mode with safe host reconciliation.
 
 ---
 
-## Immediate Next Steps (Finish Goal 3 QA)
+## Completed Goal 3 QA
 - [x] **UTF-8 / Smart Punctuation Reduction:**
   - `test/Frankenstein.txt` replaced with clean Project Gutenberg `pg84.txt` via `curl`, and `text_doc_load()` now reduces UTF-8 BOM, smart quotes, em/en-dashes, ellipses, and Latin-1 accented letters in-place to plain ASCII.
 - [x] **Search & Navigation Polish:**
@@ -18,26 +19,28 @@
   - Added file/project rename (`^R`/`F2`) and delete (`Del`/`^D` with `y`/`n` confirmation and recursive directory removal in `storage_fs`) in the `Ctrl+O` browser, plus portrait/landscape footer prompt fitting.
 - [x] **Display Tearing Fix:**
   - Double-buffered `s_fbs[2]` with `on_color_trans_done` DMA completion sync and `RLCD_PIN_TE` (`GPIO 6`) V-blank sync in `components/board_rlcd42/src/st7305_rlcd.c`; confirmed fixed on hardware.
-- [ ] **Hardware Stress-Test with `Frankenstein.txt` (QA Sign-Off):**
-  - Verify load time, `PageUp`/`PageDown` scrolling, typing latency at start/middle/end of a 447 KB file, `Ctrl+F` forward/backward search latency, `Ctrl+G` jump accuracy, `Ctrl+Z`/`Ctrl+Y` undo/redo, and boot-to-cursor resume after power cycle.
-- [ ] **Orientation & Overlay QA (QA Sign-Off):**
-  - Verify `Ctrl+O` (create/rename/delete), `Ctrl+P`, `Ctrl+F`, and `Ctrl+G` usability on hardware in both `landscape` and `portrait` orientations.
+- [x] **Hardware Stress-Test with `Frankenstein.txt` (QA Sign-Off):**
+  - Verified load time, `PageUp`/`PageDown` scrolling, typing latency at start/middle/end of a 447 KB file, `Ctrl+F` forward/backward search latency, `Ctrl+G` jump accuracy, `Ctrl+Z`/`Ctrl+Y` undo/redo, and boot-to-cursor resume after power cycle.
+- [x] **Orientation & Overlay QA (QA Sign-Off):**
+  - Verified `Ctrl+O` (create/rename/delete), `Ctrl+P`, `Ctrl+F`, and `Ctrl+G` usability on hardware in both `landscape` and `portrait` orientations.
 
 ---
 
 ## Goal 4 — Aggressive Persistence, MicroSD Mirroring & USB-C Drive Mode
-*(Starts once Goal 3 QA signs off.)*
-- [ ] **Write-Ahead Edit Journal (WAL):**
-  - Log incremental insert/delete ops to `/lfs/.state/journal.wal` so unsaved keystrokes between periodic atomic saves survive sudden power loss or reset, with automatic replay on boot.
-- [ ] **MicroSD (FAT32) Bring-Up:**
-  - Add onboard MicroSD pin definitions to `components/board_rlcd42/include/board_pins.h` (`SDMMC`/`SDSPI`), initialize the slot, and mount FAT32 at `/sdcard`.
-- [ ] **Mirroring & Rolling Local Snapshots:**
-  - Mirror `/lfs/projects/` to `/sdcard/projects/` after saves and periodically.
-  - Save RTC-timestamped rolling snapshots (e.g., `/sdcard/.backups/<project>/<file>.YYYYMMDD-HHMMSS.bak`) with configurable retention limits and pre-large-delete snapshots.
-- [ ] **USB-C Mass Storage Mode (TinyUSB MSC):**
-  - Detect USB-C host connection, flush/save any open manuscript, pause live editing safely, and expose the FAT32 MicroSD over TinyUSB MSC.
-  - On USB-C disconnect/unmount, remount `/sdcard` and reconcile host-modified/added `.txt`/`.md` files back into `/lfs/projects/`.
-  - Ensure Web-Serial / console flashing remains straightforward (e.g., `BOOT` button or menu toggle for MSC vs. serial/flashing).
+- [x] **Write-Ahead Edit Journal (WAL):**
+  - Log incremental insert/delete/undo/redo ops to `/lfs/.state/journal.wal` (CRC32-framed records, 500 ms / 8-op `fsync`) so unsaved keystrokes between periodic atomic saves survive sudden power loss or reset, with automatic replay on boot and torn-tail truncation.
+- [x] **MicroSD (FAT32) Bring-Up:**
+  - Added onboard 1-bit SDMMC pin definitions (`CLK=GPIO38`, `CMD=GPIO21`, `D0=GPIO39`) to `components/board_rlcd42/include/board_pins.h` and mounted FAT32 at `/sdcard` in `components/storage_fs/src/storage_sd.c` with `CONFIG_FATFS_LFN_HEAP=y`.
+- [x] **Mirroring & Rolling Local Snapshots:**
+  - Mirror `/lfs/projects/` to `/sdcard/projects/` on boot, saves, renames, and deletes (skipping unchanged files via size+CRC32).
+  - Save RTC-timestamped rolling snapshots (`/sdcard/.backups/<project>/<file>.YYYYMMDD-HHMMSS.bak`, up to 20 kept) on 5-minute intervals, file switches, and pre-large-delete bursts (`>= 64` bytes).
+- [x] **USB-C Mass Storage Mode (TinyUSB MSC):**
+  - Implemented `KEY+BOOT` chord, `Ctrl+U`, and `Ctrl+P` toggle to flush dirty edits, mirror to SD, save `/lfs/.state/sd_manifest.txt`, and expose `/sdcard` over TinyUSB MSC (`espressif/esp_tinyusb`).
+  - On exit (`Esc`, `Ctrl+U`, `KEY`, `KEY+BOOT`, or host eject), uninstall TinyUSB, restore USB Serial/JTAG PHY, remount `/sdcard`, and reconcile host-added/modified `.txt`/`.md` files back into `/lfs/projects/` (ignoring host deletions).
+- [ ] **Goal 4 Hardware QA (On-Device Verification):**
+  - Test sudden power cut before the 4 s idle save and verify WAL replay recovers typed characters and cursor position on reboot.
+  - Test MicroSD hot/cold mount, project mirroring, and `/sdcard/.backups/` timestamped snapshots + retention pruning on physical hardware.
+  - Test `KEY+BOOT` and `Ctrl+U` USB-C Drive Mode mount on PC, file edits/additions/deletions from host, safe eject reconciliation, and subsequent `idf.py flash` / Web-Serial flashing.
 
 ---
 
@@ -52,3 +55,15 @@
 - [ ] **Custom Loadable Fonts & Release Packaging:**
   - Allow loading user-supplied `.psf` / `.bdf` bitmap fonts from `/lfs/fonts` or `/sdcard/fonts` into `rlcd_font_register()`.
   - Publish repeatable Web-Serial release binaries and `manifest.json` updates under `web-flash/`.
+
+---
+
+## Goal 6 — Feature Requests
+- [ ] **Dark Mode:**
+  - Add an inverted color scheme toggle (white text on black background) in `Ctrl+P` / session config across editor, overlays, and status bars.
+- [ ] **Backlight:**
+  - Add backlight / frontlight brightness control and toggle (if fitted via expansion/hardware mod, or verify board hardware support).
+- [ ] **Sound:**
+  - Add audio feedback / keyclick or alert chimes via the onboard I2S audio codec (toggleable in `Ctrl+P` settings, with mute option).
+- [ ] **No-Keyboard E-Reader Mode:**
+  - Add a read-only e-reader mode usable entirely without a BLE keyboard using the onboard `KEY` and `BOOT` buttons (e.g., page forward/back, reading progress/bookmarks, and exiting back to editor mode).

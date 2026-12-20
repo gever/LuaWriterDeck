@@ -387,9 +387,232 @@ static int l_doc_find(lua_State *L)
     return 1;
 }
 
+static int l_doc_set_wal(lua_State *L)
+{
+    text_doc_t *doc = check_doc(L, 1);
+    const char *wal_path = luaL_optstring(L, 2, NULL);
+    const char *doc_path = luaL_optstring(L, 3, NULL);
+    text_doc_set_wal(doc, wal_path, doc_path);
+    return 0;
+}
+
+static int l_doc_wal_sync(lua_State *L)
+{
+    text_doc_t *doc = check_doc(L, 1);
+    lua_pushboolean(L, text_doc_wal_sync(doc) == ESP_OK);
+    return 1;
+}
+
+static int l_doc_wal_clear(lua_State *L)
+{
+    text_doc_t *doc = check_doc(L, 1);
+    text_doc_wal_clear(doc);
+    return 0;
+}
+
+static int l_doc_wal_replay(lua_State *L)
+{
+    text_doc_t *doc = check_doc(L, 1);
+    const char *wal_path = luaL_checkstring(L, 2);
+    size_t ops = 0;
+    size_t last_cursor = 0;
+    esp_err_t err = text_doc_wal_replay(doc, wal_path, &ops, &last_cursor);
+    if (err != ESP_OK) {
+        lua_pushnil(L);
+        lua_pushstring(L, esp_err_to_name(err));
+        return 2;
+    }
+    lua_pushinteger(L, (lua_Integer)ops);
+    if (ops > 0) {
+        lua_pushinteger(L, (lua_Integer)last_cursor);
+    } else {
+        lua_pushnil(L);
+    }
+    return 2;
+}
+
+static int l_text_wal_inspect(lua_State *L)
+{
+    const char *wal_path = luaL_checkstring(L, 1);
+    char doc_path[256];
+    size_t rec_count = 0;
+    if (text_doc_wal_inspect(wal_path, doc_path, sizeof(doc_path), &rec_count) != ESP_OK) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushstring(L, doc_path);
+    lua_pushinteger(L, (lua_Integer)rec_count);
+    return 2;
+}
+
+/* ==================== sd module ==================== */
+
+static int l_sd_mounted(lua_State *L)
+{
+    lua_pushboolean(L, storage_sd_is_mounted());
+    return 1;
+}
+
+static int l_sd_mount(lua_State *L)
+{
+    lua_pushboolean(L, storage_sd_mount() == ESP_OK);
+    return 1;
+}
+
+static int l_sd_unmount(lua_State *L)
+{
+    lua_pushboolean(L, storage_sd_unmount() == ESP_OK);
+    return 1;
+}
+
+static int l_sd_info(lua_State *L)
+{
+    uint64_t total = 0, free_b = 0;
+    if (storage_sd_info(&total, &free_b) != ESP_OK) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)total);
+    lua_pushinteger(L, (lua_Integer)free_b);
+    return 2;
+}
+
+static int l_sd_mirror_file(lua_State *L)
+{
+    const char *project = luaL_checkstring(L, 1);
+    const char *filename = luaL_checkstring(L, 2);
+    lua_pushboolean(L, storage_sd_mirror_file(project, filename) == ESP_OK);
+    return 1;
+}
+
+static int l_sd_mirror_all(lua_State *L)
+{
+    size_t copied = 0;
+    if (storage_sd_mirror_all(&copied) != ESP_OK) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)copied);
+    return 1;
+}
+
+static int l_sd_sync_rename(lua_State *L)
+{
+    const char *old_rel = luaL_checkstring(L, 1);
+    const char *new_rel = luaL_checkstring(L, 2);
+    lua_pushboolean(L, storage_sd_sync_rename(old_rel, new_rel) == ESP_OK);
+    return 1;
+}
+
+static int l_sd_sync_delete(lua_State *L)
+{
+    const char *rel = luaL_checkstring(L, 1);
+    bool recursive = lua_toboolean(L, 2);
+    lua_pushboolean(L, storage_sd_sync_delete(rel, recursive) == ESP_OK);
+    return 1;
+}
+
+static int l_sd_snapshot_file(lua_State *L)
+{
+    const char *project = luaL_checkstring(L, 1);
+    const char *filename = luaL_checkstring(L, 2);
+    const char *ts = luaL_checkstring(L, 3);
+    int max_keep = (int)luaL_optinteger(L, 4, 20);
+    lua_pushboolean(L, storage_sd_snapshot_file(project, filename, ts, max_keep) == ESP_OK);
+    return 1;
+}
+
+static int l_sd_snapshot_doc(lua_State *L)
+{
+    text_doc_t *doc = check_doc(L, 1);
+    const char *project = luaL_checkstring(L, 2);
+    const char *filename = luaL_checkstring(L, 3);
+    const char *ts = luaL_checkstring(L, 4);
+    int max_keep = (int)luaL_optinteger(L, 5, 20);
+
+    char *buf = NULL;
+    size_t len = 0;
+    if (text_doc_export_buf(doc, &buf, &len) != ESP_OK) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    esp_err_t err = storage_sd_snapshot_data(project, filename, buf, len, ts, max_keep);
+    free(buf);
+    lua_pushboolean(L, err == ESP_OK);
+    return 1;
+}
+
+static const luaL_Reg sd_lib[] = {
+    {"mounted", l_sd_mounted},
+    {"mount", l_sd_mount},
+    {"unmount", l_sd_unmount},
+    {"info", l_sd_info},
+    {"mirror_file", l_sd_mirror_file},
+    {"mirror_all", l_sd_mirror_all},
+    {"sync_rename", l_sd_sync_rename},
+    {"sync_delete", l_sd_sync_delete},
+    {"snapshot_file", l_sd_snapshot_file},
+    {"snapshot_doc", l_sd_snapshot_doc},
+    {NULL, NULL},
+};
+
+/* ==================== usb module ==================== */
+
+static int l_usb_msc_enter(lua_State *L)
+{
+    esp_err_t err = storage_usb_msc_enter();
+    if (err != ESP_OK) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, esp_err_to_name(err));
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_usb_msc_exit(lua_State *L)
+{
+    const char *active_rel = luaL_optstring(L, 1, NULL);
+    size_t updated = 0, added = 0;
+    bool active_changed = false;
+    esp_err_t err = storage_usb_msc_exit(active_rel, &updated, &added, &active_changed);
+    lua_pushboolean(L, err == ESP_OK);
+    lua_pushinteger(L, (lua_Integer)updated);
+    lua_pushinteger(L, (lua_Integer)added);
+    lua_pushboolean(L, active_changed);
+    return 4;
+}
+
+static int l_usb_msc_active(lua_State *L)
+{
+    lua_pushboolean(L, storage_usb_msc_is_active());
+    return 1;
+}
+
+static int l_usb_msc_status(lua_State *L)
+{
+    lua_createtable(L, 0, 3);
+    lua_pushboolean(L, storage_usb_msc_is_active());
+    lua_setfield(L, -2, "active");
+    lua_pushboolean(L, storage_usb_msc_host_attached());
+    lua_setfield(L, -2, "attached");
+    lua_pushboolean(L, storage_usb_msc_host_ejected());
+    lua_setfield(L, -2, "ejected");
+    return 1;
+}
+
+static const luaL_Reg usb_lib[] = {
+    {"msc_enter", l_usb_msc_enter},
+    {"msc_exit", l_usb_msc_exit},
+    {"msc_active", l_usb_msc_active},
+    {"msc_status", l_usb_msc_status},
+    {NULL, NULL},
+};
+
 static const luaL_Reg text_lib[] = {
     {"new", l_text_new},
     {"open", l_text_open},
+    {"wal_inspect", l_text_wal_inspect},
     {NULL, NULL},
 };
 
@@ -413,6 +636,10 @@ static const luaL_Reg doc_methods[] = {
     {"pos_to_line_col", l_doc_pos_to_line_col},
     {"line_px_to_pos", l_doc_line_px_to_pos},
     {"find", l_doc_find},
+    {"set_wal", l_doc_set_wal},
+    {"wal_sync", l_doc_wal_sync},
+    {"wal_clear", l_doc_wal_clear},
+    {"wal_replay", l_doc_wal_replay},
     {NULL, NULL},
 };
 
@@ -430,4 +657,10 @@ void lua_register_text_fs_modules(lua_State *L)
 
     luaL_newlib(L, text_lib);
     lua_setglobal(L, "text");
+
+    luaL_newlib(L, sd_lib);
+    lua_setglobal(L, "sd");
+
+    luaL_newlib(L, usb_lib);
+    lua_setglobal(L, "usb");
 }

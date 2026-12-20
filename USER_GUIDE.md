@@ -9,7 +9,9 @@
 - **Instant Boot-to-Cursor Resume:** Automatically reopens your last project, file, cursor byte offset, scroll position, font, and screen orientation from `/lfs/.state/session.cfg`.
 - **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts (such as the included 447 KB `Frankenstein.txt`) in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
 - **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
-- **Crash-Safe Saves & Idle Auto-Save:** Writes go through atomic temp-file + `fsync` + rename cycles. After **4 seconds of inactivity**, dirty documents and cursor/scroll session state auto-save automatically.
+- **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
+- **MicroSD Mirroring & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror to `/sdcard/projects/` and RTC-timestamped backups save to `/sdcard/.backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions).
+- **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). On exit or host eject, new or modified `.txt`/`.md` files reconcile back into `/lfs/projects/` (host deletions are ignored for safety).
 - **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
 - **Dual Orientation:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)** at any time.
 - **Software Key Repeat:** Holding `Backspace`, `Delete`, arrow keys, or `PageUp`/`PageDown` repeats automatically (400 ms initial delay, 75 ms repeat interval) even on BLE keyboards that only transmit key-down/key-up transitions.
@@ -22,8 +24,9 @@ The Waveshare ESP32-S3-RLCD-4.2 has two onboard tactile buttons (`KEY` and `BOOT
 
 | Button | GPIO | Short Press | Long Press (≥ 700 ms) |
 | :--- | :--- | :--- | :--- |
-| **`KEY`** | GPIO 18 | Cycle through the 9 built-in display fonts | Toggle screen orientation (`landscape` ↔ `portrait`) |
+| **`KEY`** | GPIO 18 | Cycle through the 9 built-in display fonts (or exit USB-C Drive Mode) | Toggle screen orientation (`landscape` ↔ `portrait`) |
 | **`BOOT`** | GPIO 0 | Start a 6-second BLE HID keyboard scan & pair | Forget all bonded BLE keyboards from NVS |
+| **`KEY + BOOT`** | GPIO 18 + 0 | Hold both together (~80 ms) to toggle **USB-C Drive Mode** | — |
 
 > **Note:** Holding `BOOT` while pressing Reset (or plugging in USB while entering bootloader mode) puts the ESP32-S3 into ROM download mode for serial/Web-Serial firmware flashing. During normal operation after boot, `BOOT` acts as the BLE pairing/unpairing button above.
 
@@ -73,6 +76,7 @@ The Waveshare ESP32-S3-RLCD-4.2 has two onboard tactile buttons (`KEY` and `BOOT
 | **`Ctrl+G`** | Open the **Goto** prompt (jump to visual line number or percentage) |
 | **`Ctrl+O`** | Open the **Project & File Browser** |
 | **`Ctrl+P`** | Open **Settings & Fonts** menu |
+| **`Ctrl+U`** | Enter / exit **USB-C Drive Mode** (MicroSD mass storage) |
 | **`Enter`** / **`KP_Enter`** | Insert newline |
 | **`Tab`** | Insert tab (rendered as 4 space widths) |
 | **`Backspace`** | Delete character before cursor *(repeats when held)* |
@@ -146,10 +150,20 @@ Projects are stored as folders under `/lfs/projects/<project>/<file>`.
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, trigger BLE scan, or forget BLE bonds |
+| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, trigger BLE scan/forget, sync/mount MicroSD, or enter USB-C Drive Mode |
 | **`Ctrl+P`** or **`Esc`** | Close menu and return to editor |
 
-The menu also displays live **LittleFS storage usage (KB)** and **free PSRAM (KB)**.
+The menu also displays live **LittleFS usage (KB)**, **MicroSD free space (MB)**, and **free PSRAM (KB)**.
+
+---
+
+### USB-C Drive Mode (`Ctrl+U` or `KEY+BOOT`)
+Flushes any unsaved edits, mirrors `/lfs/projects/` to `/sdcard/projects/`, pauses live editing, and exposes the MicroSD card over USB-C as a removable drive.
+
+| Input / Event | Action |
+| :--- | :--- |
+| Host PC **Eject** | Automatically exits USB-C Drive Mode and reconciles changes |
+| **`Esc`**, **`Ctrl+U`**, **`KEY`**, or **`KEY+BOOT`** | Unmount USB drive, remount `/sdcard`, and reconcile added/modified `.txt`/`.md` files back into `/lfs/projects/` |
 
 ---
 
@@ -179,3 +193,49 @@ On first boot, LittleFS is mounted at `/lfs` and seeded with:
 - `/lfs/projects/MyNovel/chapter1.txt` — Starter document.
 - `/lfs/projects/Frankenstein/Frankenstein.txt` — 447 KB plain-text test novel (Project Gutenberg #84).
 - `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`).
+- `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
+- `/lfs/.state/sd_manifest.txt` — Pre-USB manifest used for MicroSD reconciliation.
+- `/sdcard/projects/` — FAT32 MicroSD mirror of `/lfs/projects/`.
+- `/sdcard/.backups/` — RTC-timestamped rolling `.bak` snapshots.
+
+---
+
+## Preparing & Formatting a MicroSD Card
+
+LuaWriterDeck mounts the MicroSD card read/write at `/sdcard` without auto-formatting (`do_not_format`), so a new or differently formatted card must be prepared on a computer first.
+
+### Required Format & Partition Layout
+- **Partition Table:** **MBR** (`msdos`) — avoid GPT so both FatFs and USB-C host mounts recognize the volume reliably.
+- **Partition:** A **single primary partition** (type `0x0C` / W95 FAT32 LBA).
+- **Filesystem:** **FAT32** (long filenames up to 255 characters are supported).
+  - **exFAT, NTFS, APFS, and ext4 are not supported.** Cards ≥ 64 GB (SDXC) usually ship formatted as **exFAT** from the factory and must be reformatted to **FAT32**.
+- **Allocation Unit (Cluster) Size:** Default or `16 KB` / `32 KB` (or `4096` bytes for smaller cards).
+
+### Formatting Instructions
+
+> **Warning:** Formatting erases all data on the MicroSD card. Double-check the target device/drive letter before running any command.
+
+#### Linux (`lsblk` + `parted` + `mkfs.vfat`)
+1. Identify your SD card device (for example `/dev/sdb` or `/dev/mmcblk0`) with `lsblk`.
+2. Replace `/dev/sdX` below with your card's device name and create a single MBR FAT32 partition:
+   ```bash
+   sudo parted -s /dev/sdX mklabel msdos mkpart primary fat32 1MiB 100%
+   sudo mkfs.vfat -F 32 -n WRITERDECK /dev/sdX1
+   ```
+   *(If your device is `/dev/mmcblk0`, the partition is `/dev/mmcblk0p1`.)*
+
+#### macOS (`diskutil`)
+1. Find your SD card identifier (for example `disk2`) with `diskutil list`.
+2. Erase and partition as MBR + FAT32 (works for cards of any size, including ≥ 64 GB):
+   ```bash
+   diskutil eraseDisk FAT32 WRITERDECK MBRFormat /dev/diskN
+   ```
+   *(Alternatively, in **Disk Utility**, choose **View → Show All Devices**, select the physical card root, click **Erase**, and pick **Format: MS-DOS (FAT)** and **Scheme: Master Boot Record**.)*
+
+#### Windows
+- **Cards ≤ 32 GB:** Open **File Explorer**, right-click the SD card, choose **Format…**, select **FAT32** (Default allocation size), and click **Start**. (If the card currently uses GPT or has multiple partitions, clean it in `diskpart` first using `convert mbr` and `create partition primary`.)
+- **Cards > 32 GB (64 GB+ SDXC):** Windows' built-in formatter only offers exFAT for volumes over 32 GB. Use a FAT32-capable tool such as **Rufus** (Boot selection: *Non bootable*, Partition scheme: *MBR*, File system: *Large FAT32*) or **GUIFormat / Ridgecrop FAT32 Format** after ensuring the card has an **MBR** partition table.
+
+### First Use on LuaWriterDeck
+1. Insert the FAT32 MicroSD card into the TF slot (either before powering on, or afterwards and choose **`SD: Mount MicroSD Card`** in **`Ctrl+P`**).
+2. On mount, LuaWriterDeck automatically creates `/sdcard/projects/` and `/sdcard/.backups/` and mirrors your existing LittleFS manuscripts onto the card.
