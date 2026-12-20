@@ -125,7 +125,7 @@ esp_err_t storage_mkdir_p(const char *path)
     for (char *p = tmp + 1; *p != '\0'; p++) {
         if (*p == '/') {
             *p = '\0';
-            if (strcmp(tmp, STORAGE_LFS_MOUNT) != 0 && !storage_exists(tmp)) {
+            if (strcmp(tmp, STORAGE_LFS_MOUNT) != 0 && strcmp(tmp, STORAGE_SD_MOUNT) != 0 && !storage_exists(tmp)) {
                 if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
                     return ESP_FAIL;
                 }
@@ -134,7 +134,7 @@ esp_err_t storage_mkdir_p(const char *path)
         }
     }
 
-    if (strcmp(tmp, STORAGE_LFS_MOUNT) != 0 && !storage_exists(tmp)) {
+    if (strcmp(tmp, STORAGE_LFS_MOUNT) != 0 && strcmp(tmp, STORAGE_SD_MOUNT) != 0 && !storage_exists(tmp)) {
         if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
             return ESP_FAIL;
         }
@@ -174,6 +174,9 @@ esp_err_t storage_write_atomic(const char *path, const void *data, size_t len)
     fclose(f);
 
     if (rename(tmp_path, path) != 0) {
+        if (errno == EEXIST && unlink(path) == 0 && rename(tmp_path, path) == 0) {
+            return ESP_OK;
+        }
         ESP_LOGE(TAG, "Atomic rename %s -> %s failed (errno=%d)", tmp_path, path, errno);
         unlink(tmp_path);
         return ESP_FAIL;

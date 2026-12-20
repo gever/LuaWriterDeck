@@ -113,6 +113,11 @@ static esp_err_t copy_file_atomic(const char *src_path, const char *dst_path)
     }
 
     if (rename(tmp_path, dst_path) != 0) {
+        /* FatFS f_rename refuses to overwrite existing files (FR_EXIST / EEXIST) */
+        if (errno == EEXIST && unlink(dst_path) == 0 && rename(tmp_path, dst_path) == 0) {
+            return ESP_OK;
+        }
+        ESP_LOGE(TAG, "copy_file_atomic rename %s -> %s failed (errno=%d)", tmp_path, dst_path, errno);
         unlink(tmp_path);
         return ESP_FAIL;
     }
@@ -343,6 +348,8 @@ esp_err_t storage_sd_mirror_file(const char *project, const char *filename)
     err = copy_file_atomic(src_path, dst_path);
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Mirrored %s/%s -> SD", project, filename);
+    } else {
+        ESP_LOGW(TAG, "Failed to mirror %s/%s -> SD (%s)", project, filename, esp_err_to_name(err));
     }
     return err;
 }
@@ -396,8 +403,12 @@ esp_err_t storage_sd_mirror_all(size_t *out_copied)
             if (storage_is_dir(src)) {
                 continue;
             }
-            if (files_differ(src, dst) && copy_file_atomic(src, dst) == ESP_OK) {
-                copied++;
+            if (files_differ(src, dst)) {
+                if (copy_file_atomic(src, dst) == ESP_OK) {
+                    copied++;
+                } else {
+                    ESP_LOGW(TAG, "Mirror copy failed: %s -> %s", src, dst);
+                }
             }
         }
         closedir(fdir);
@@ -421,7 +432,7 @@ esp_err_t storage_sd_sync_rename(const char *old_rel, const char *new_rel)
     char old_sd[512], new_sd[512];
     snprintf(old_sd, sizeof(old_sd), "%s/%s", STORAGE_SD_PROJECTS, old_rel);
     snprintf(new_sd, sizeof(new_sd), "%s/%s", STORAGE_SD_PROJECTS, new_rel);
-    if (storage_exists(old_sd) && !storage_exists(new_sd)) {
+    if (storage_exists(old_sd) && (!storage_exists(new_sd) || strcasecmp(old_rel, new_rel) == 0)) {
         storage_rename(old_sd, new_sd);
     }
     return ESP_OK;

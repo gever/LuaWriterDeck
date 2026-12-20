@@ -63,6 +63,7 @@ local state = {
     menu_items = {},
     menu_idx = 1,
     menu_top = 1,
+    menu_return_mode = "edit",
 }
 
 local function set_status(msg, ms)
@@ -145,47 +146,6 @@ local function maybe_snapshot_doc(doc, project, file, force)
     end
 end
 
-local function enter_usb_drive_mode()
-    if state.mode == "usb_msc" then return true end
-    if not sd.mounted() and not sd.mount() then
-        set_status("No MicroSD card", 2500)
-        return false
-    end
-    set_status("Preparing USB Drive...", 5000)
-    if state.doc and state.doc:dirty() then
-        save_current_doc(true, true)
-    else
-        save_session()
-    end
-    sd.mirror_all()
-    local ok, err = usb.msc_enter()
-    if not ok then
-        set_status("USB err: " .. tostring(err), 3000)
-        return false
-    end
-    state.usb_attached_last = false
-    state.mode = "usb_msc"
-    return true
-end
-
-local function exit_usb_drive_mode()
-    if state.mode ~= "usb_msc" then return false end
-    local rel = state.project .. "/" .. state.file
-    local ok, upd, add, active_chg = usb.msc_exit(rel)
-    state.mode = "edit"
-    if active_chg then
-        open_document(state.project, state.file, state.cursor, state.top_line)
-    end
-    if not ok then
-        set_status("SD remount err", 3000)
-    elseif (upd or 0) > 0 or (add or 0) > 0 then
-        set_status(string.format("USB Sync: %d upd, %d new", upd or 0, add or 0), 3000)
-    else
-        set_status("USB Drive exited", 2000)
-    end
-    return true
-end
-
 local function save_current_doc(quiet, force_snap)
     if not state.doc then return end
     if state.doc:save(state.path) then
@@ -259,6 +219,52 @@ local function open_document(project, file, target_cursor, target_top_line)
     return true
 end
 
+local function enter_usb_drive_mode()
+    if state.mode == "usb_msc" then return true end
+    if not sd.mounted() and not sd.mount() then
+        set_status("No MicroSD card", 2500)
+        return false
+    end
+    set_status("Preparing USB Drive...", 5000)
+    if state.doc and state.doc:dirty() then
+        save_current_doc(true, true)
+    else
+        save_session()
+    end
+    sd.mirror_all()
+    local ok, err = usb.msc_enter()
+    if not ok then
+        set_status("USB err: " .. tostring(err), 3000)
+        return false
+    end
+    state.usb_attached_last = false
+    state.mode = "usb_msc"
+    return true
+end
+
+local function exit_usb_drive_mode()
+    if not usb.msc_active() and state.mode ~= "usb_msc" then return false end
+    local was_menu = (state.mode == "menu")
+    local rel = state.project .. "/" .. state.file
+    local ok, upd, add, active_chg = usb.msc_exit(rel)
+    if not was_menu or state.menu_return_mode == "usb_msc" then
+        state.mode = "edit"
+    end
+    state.menu_return_mode = "edit"
+    if active_chg then
+        state.doc = nil
+        open_document(state.project, state.file, state.cursor, state.top_line)
+    end
+    if not ok then
+        set_status("SD remount err", 3000)
+    elseif (upd or 0) > 0 or (add or 0) > 0 then
+        set_status(string.format("USB Sync: %d upd, %d new", upd or 0, add or 0), 3000)
+    else
+        set_status("USB Drive exited", 2000)
+    end
+    return true
+end
+
 local function find_fallback_doc()
     local projs = fs.list(PROJECTS_ROOT)
     for _, p in ipairs(projs) do
@@ -329,6 +335,10 @@ local function open_browser()
 end
 
 local function open_menu()
+    if state.mode ~= "menu" then
+        state.menu_return_mode = state.mode
+    end
+    local msc_on = usb.msc_active() or state.mode == "usb_msc"
     state.menu_items = {}
     for _, f in ipairs(fonts) do
         local mark = (f.id == state.font_id) and "* " or "  "
@@ -350,25 +360,34 @@ local function open_menu()
         label = "  BLE: Forget Paired Keyboards",
         action = "ble_forget",
     }
-    state.menu_items[#state.menu_items + 1] = {
-        label = "  USB-C Drive Mode (SD Card)",
-        action = "usb_msc",
-    }
-    if sd.mounted() then
+    if msc_on then
         state.menu_items[#state.menu_items + 1] = {
-            label = "  SD: Mirror & Snapshot Now",
-            action = "sd_sync",
+            label = "  USB-C Drive Mode: Exit & Sync",
+            action = "usb_msc_exit",
         }
     else
         state.menu_items[#state.menu_items + 1] = {
-            label = "  SD: Mount MicroSD Card",
-            action = "sd_mount",
+            label = "  USB-C Drive Mode (SD Card)",
+            action = "usb_msc",
         }
+        if sd.mounted() then
+            state.menu_items[#state.menu_items + 1] = {
+                label = "  SD: Mirror & Snapshot Now",
+                action = "sd_sync",
+            }
+        else
+            state.menu_items[#state.menu_items + 1] = {
+                label = "  SD: Mount MicroSD Card",
+                action = "sd_mount",
+            }
+        end
     end
     local total_b, used_b = fs.info()
     local mem = sys.free_mem()
     local sd_str = "SD:none"
-    if sd.mounted() then
+    if msc_on then
+        sd_str = "SD:USB"
+    elseif sd.mounted() then
         local sd_tot, sd_free = sd.info()
         if sd_tot and sd_free then
             sd_str = string.format("SD:%dMfree", math.floor(sd_free / (1024 * 1024)))
@@ -749,9 +768,6 @@ local function handle_edit_key(ev)
             return true
         elseif k == "o" then
             open_browser()
-            return true
-        elseif k == "p" then
-            open_menu()
             return true
         elseif k == "u" then
             enter_usb_drive_mode()
@@ -1149,8 +1165,9 @@ end
 
 local function handle_menu_key(ev)
     local k = ev.key
-    if k == "Escape" or (ev.ctrl and k == "p") then
-        state.mode = "edit"
+    local ret_mode = state.menu_return_mode or "edit"
+    if k == "Escape" then
+        state.mode = ret_mode
         return true
     elseif k == "Up" then
         if state.menu_idx > 1 then state.menu_idx = state.menu_idx - 1 end
@@ -1167,25 +1184,30 @@ local function handle_menu_key(ev)
             state.goal_px = nil
             keep_cursor_visible()
             save_session()
-            state.mode = "edit"
+            state.mode = ret_mode
         elseif item.action == "rotate" then
             toggle_rotation()
-            state.mode = "edit"
+            state.mode = ret_mode
         elseif item.action == "ble_scan" then
             ble.scan(6)
-            state.mode = "edit"
+            state.mode = ret_mode
         elseif item.action == "ble_forget" then
             ble.forget()
-            state.mode = "edit"
+            state.mode = ret_mode
         elseif item.action == "usb_msc" then
-            enter_usb_drive_mode()
+            if not enter_usb_drive_mode() then
+                state.mode = ret_mode
+            end
+        elseif item.action == "usb_msc_exit" then
+            exit_usb_drive_mode()
+            state.mode = "edit"
         elseif item.action == "sd_sync" then
             save_current_doc(true, true)
             local copied = sd.mirror_all()
-            state.mode = "edit"
+            state.mode = ret_mode
             set_status("SD synced (" .. tostring(copied or 0) .. " files)", 2200)
         elseif item.action == "sd_mount" then
-            state.mode = "edit"
+            state.mode = ret_mode
             if sd.mount() then
                 local copied = sd.mirror_all()
                 set_status("SD mounted (" .. tostring(copied or 0) .. " synced)", 2200)
@@ -1245,6 +1267,14 @@ local REPEATABLE_KEYS = {
 }
 
 local function dispatch_key(ev)
+    if ev.ctrl and ev.key == "p" then
+        if state.mode == "menu" then
+            state.mode = state.menu_return_mode or "edit"
+        else
+            open_menu()
+        end
+        return true
+    end
     if state.mode == "edit" then
         return handle_edit_key(ev)
     elseif state.mode == "find" then
@@ -1288,14 +1318,14 @@ while true do
     while ev ~= nil do
         if ev.type == "button" then
             if ev.button == "key_boot" then
-                if state.mode == "usb_msc" then
+                if usb.msc_active() or state.mode == "usb_msc" then
                     exit_usb_drive_mode()
                 else
                     enter_usb_drive_mode()
                 end
                 dirty_ui = true
             elseif ev.button == "key" then
-                if state.mode == "usb_msc" then
+                if usb.msc_active() or state.mode == "usb_msc" then
                     exit_usb_drive_mode()
                 elseif ev.long_press then
                     toggle_rotation()
@@ -1304,7 +1334,7 @@ while true do
                 end
                 dirty_ui = true
             elseif ev.button == "boot" then
-                if state.mode ~= "usb_msc" then
+                if not usb.msc_active() and state.mode ~= "usb_msc" then
                     if ev.long_press then
                         ble.forget()
                         set_status("BLE bonds cleared", 2000)
@@ -1352,7 +1382,7 @@ while true do
     end
 
     local now = sys.uptime_ms()
-    if state.mode == "usb_msc" then
+    if usb.msc_active() or state.mode == "usb_msc" then
         local st = usb.msc_status()
         if st.ejected then
             exit_usb_drive_mode()
@@ -1369,12 +1399,12 @@ while true do
         repeated = true
     end
 
-    if state.mode ~= "usb_msc" and state.doc and state.doc:dirty() and (now - state.last_edit_ms >= 500) then
+    if not usb.msc_active() and state.mode ~= "usb_msc" and state.doc and state.doc:dirty() and (now - state.last_edit_ms >= 500) then
         state.doc:wal_sync()
     end
 
     -- Idle auto-save + cursor/scroll checkpoint after 4s of inactivity
-    if state.mode ~= "usb_msc" and state.doc and (state.doc:dirty() or state.session_dirty) and (now - state.last_edit_ms >= 4000) then
+    if not usb.msc_active() and state.mode ~= "usb_msc" and state.doc and (state.doc:dirty() or state.session_dirty) and (now - state.last_edit_ms >= 4000) then
         if state.doc:dirty() then
             save_current_doc(true, false)
             dirty_ui = true

@@ -75,7 +75,7 @@ The Waveshare ESP32-S3-RLCD-4.2 has two onboard tactile buttons (`KEY` and `BOOT
 | **`Shift+F3`** | Find previous match (wrapping around the document) |
 | **`Ctrl+G`** | Open the **Goto** prompt (jump to visual line number or percentage) |
 | **`Ctrl+O`** | Open the **Project & File Browser** |
-| **`Ctrl+P`** | Open **Settings & Fonts** menu |
+| **`Ctrl+P`** | Toggle **Settings & Fonts** / status view *(available in all modes)* |
 | **`Ctrl+U`** | Enter / exit **USB-C Drive Mode** (MicroSD mass storage) |
 | **`Enter`** / **`KP_Enter`** | Insert newline |
 | **`Tab`** | Insert tab (rendered as 4 space widths) |
@@ -146,14 +146,15 @@ Projects are stored as folders under `/lfs/projects/<project>/<file>`.
 ---
 
 ### Settings & Fonts Menu (`Ctrl+P`)
+Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Project & File Browser, prompts, or USB-C Drive Mode) to toggle the Settings & Status menu.
 
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, trigger BLE scan/forget, sync/mount MicroSD, or enter USB-C Drive Mode |
-| **`Ctrl+P`** or **`Esc`** | Close menu and return to editor |
+| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, trigger BLE scan/forget, sync/mount MicroSD, or enter/exit USB-C Drive Mode |
+| **`Ctrl+P`** or **`Esc`** | Close menu and return to the previous mode |
 
-The menu also displays live **LittleFS usage (KB)**, **MicroSD free space (MB)**, and **free PSRAM (KB)**.
+The menu also displays live **LittleFS usage (KB)**, **MicroSD free space (MB)** (or `SD:USB` while attached to a host PC), and **free PSRAM (KB)**.
 
 ---
 
