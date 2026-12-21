@@ -69,3 +69,5 @@
   - Add audio feedback / keyclick or alert chimes via the onboard I2S audio codec (toggleable in `Ctrl+P` settings, with mute option).
 - [ ] **No-Keyboard E-Reader Mode:**
   - Add a read-only e-reader mode usable entirely without a BLE keyboard using the onboard `KEY` and `BOOT` buttons (e.g., page forward/back, reading progress/bookmarks, and exiting back to editor mode).
+- [ ] **Lua REPL:**
+  - Add an interactive on-device Lua REPL launched from the `Ctrl+P` preferences/settings menu, supporting common filesystem operations, running `.lua` scripts, and an `exit` command to return to the normal interface.
