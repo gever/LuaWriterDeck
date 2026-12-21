@@ -6,14 +6,14 @@
 
 ## Core Features
 
-- **Instant Boot-to-Cursor Resume:** Automatically reopens your last project, file, cursor byte offset, scroll position, font, and screen orientation from `/lfs/.state/session.cfg`.
+- **Instant Boot-to-Cursor Resume:** Automatically reopens your last project, file, cursor byte offset, scroll position, font, screen orientation, and Dark/Light theme from `/lfs/.state/session.cfg`.
 - **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts (such as the included 447 KB `Frankenstein.txt`) in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
 - **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
 - **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
 - **MicroSD Mirroring & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror to `/sdcard/projects/` and RTC-timestamped backups save to `/sdcard/.backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions).
 - **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). On exit or host eject, new or modified `.txt`/`.md` files reconcile back into `/lfs/projects/` (host deletions are ignored for safety).
 - **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
-- **Dual Orientation:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)** at any time.
+- **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)**, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `Ctrl+P`.
 - **Software Key Repeat:** Holding `Backspace`, `Delete`, arrow keys, or `PageUp`/`PageDown` repeats automatically (400 ms initial delay, 75 ms repeat interval) even on BLE keyboards that only transmit key-down/key-up transitions.
 
 ---
@@ -34,9 +34,10 @@ The Waveshare ESP32-S3-RLCD-4.2 has two onboard tactile buttons (`KEY` and `BOOT
 
 ## Screen Layout & Status Indicators
 
-### Top Header Bar (Inverted)
+### Top Header Bar (Black Bar, White Text)
 - **Left:** `<project>/<file>` (followed by `*` when there are unsaved edits).
 - **Right:** `<words>w <HH:MM> <battery>%` (live document word count, PCF85063 RTC time, and 18650 battery percentage).
+- In **Dark Mode**, the top header stays black with white text and a 1 px white bottom rule separating it from the body.
 
 ### Bottom Footer Bar
 - **Left (Editor Mode):** `L<current>/<total> <font_id>` showing your current visual line, total wrapped lines, and active font—or temporary status messages (e.g., `Saved`, `Match @12345 (18ms)`, `Font: mono-20b`).
@@ -151,7 +152,7 @@ Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Project & File Browser, pr
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, trigger BLE scan/forget, sync/mount MicroSD, or enter/exit USB-C Drive Mode |
+| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, or enter/exit USB-C Drive Mode |
 | **`Ctrl+P`** or **`Esc`** | Close menu and return to the previous mode |
 
 The menu also displays live **LittleFS usage (KB)**, **MicroSD free space (MB)** (or `SD:USB` while attached to a host PC), and **free PSRAM (KB)**.
@@ -193,7 +194,7 @@ LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press
 On first boot, LittleFS is mounted at `/lfs` and seeded with:
 - `/lfs/projects/MyNovel/chapter1.txt` — Starter document.
 - `/lfs/projects/Frankenstein/Frankenstein.txt` — 447 KB plain-text test novel (Project Gutenberg #84).
-- `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`).
+- `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`, `dark_mode`).
 - `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
 - `/lfs/.state/sd_manifest.txt` — Pre-USB manifest used for MicroSD reconciliation.
 - `/sdcard/projects/` — FAT32 MicroSD mirror of `/lfs/projects/`.

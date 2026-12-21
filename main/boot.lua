@@ -32,6 +32,7 @@ local state = {
     goal_px = nil,
     font_id = display.font(),
     rotation = "landscape",
+    dark_mode = false,
     doc = nil,
 
     mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "usb_msc"
@@ -90,6 +91,7 @@ local function save_session()
         "top_line=" .. tostring(math.floor(state.top_line or 1)),
         "font=" .. (state.font_id or "mono-20b"),
         "rotation=" .. (state.rotation or "landscape"),
+        "dark_mode=" .. (state.dark_mode and "true" or "false"),
     }
     fs.write_atomic(SESSION_PATH, table.concat(lines, "\n") .. "\n")
     state.session_dirty = false
@@ -353,6 +355,10 @@ local function open_menu()
         action = "rotate",
     }
     state.menu_items[#state.menu_items + 1] = {
+        label = "  Theme: " .. (state.dark_mode and "Switch to Light Mode" or "Switch to Dark Mode"),
+        action = "dark_mode",
+    }
+    state.menu_items[#state.menu_items + 1] = {
         label = "  BLE: Scan & Pair Keyboard",
         action = "ble_scan",
     }
@@ -485,7 +491,12 @@ local function truncate_to_width(s, max_w)
     return s
 end
 
+local function theme_colors()
+    return not state.dark_mode, state.dark_mode
+end
+
 local function draw_footer_prompt(prefix, value, hint, show_cursor)
+    local fg = theme_colors()
     local w = display.width()
     local h = display.height()
     local y = h - FOOTER_H + 3
@@ -497,7 +508,7 @@ local function draw_footer_prompt(prefix, value, hint, show_cursor)
     if hint and hw > 0 then
         local full_w = display.measure(prefix .. value .. cursor_ch)
         if full_w + hw + 12 <= max_w then
-            display.text(w - hw - PAD_X, y, hint, true)
+            display.text(w - hw - PAD_X, y, hint, fg)
             prompt_max_w = max_w - hw - 12
         end
     end
@@ -513,10 +524,11 @@ local function draw_footer_prompt(prefix, value, hint, show_cursor)
             text = truncate_to_width(prefix .. value .. cursor_ch, prompt_max_w)
         end
     end
-    display.text(PAD_X, y, text, true)
+    display.text(PAD_X, y, text, fg)
 end
 
 local function draw_status_bars(total_lines, cur_line)
+    local fg = theme_colors()
     local w = display.width()
     local h = display.height()
     local _, pct = sys.battery()
@@ -526,8 +538,11 @@ local function draw_status_bars(total_lines, cur_line)
 
     display.set_font("mono-16")
 
-    -- Top bar (black background, white text)
+    -- Top bar (black background, white text; bottom rule separates it in Dark Mode)
     display.rect(0, 0, w, HEADER_H, true, true)
+    if state.dark_mode then
+        display.hline(0, HEADER_H - 1, w, fg)
+    end
     local dirty_mark = (state.doc and state.doc:dirty()) and "*" or ""
     local wc = state.doc and state.doc:word_count() or 0
     local right_hdr = string.format("%dw %s %d%%", wc, hhmm, pct)
@@ -538,7 +553,7 @@ local function draw_status_bars(total_lines, cur_line)
     display.text(w - rw - PAD_X, 3, right_hdr, false)
 
     -- Bottom bar
-    display.hline(0, h - FOOTER_H - 1, w, true)
+    display.hline(0, h - FOOTER_H - 1, w, fg)
     if state.mode == "find" then
         draw_footer_prompt("Find: ", state.find_query, (w >= 360) and "Enter=Next ^F/Esc" or "Enter/Esc", true)
         return
@@ -589,20 +604,21 @@ local function draw_status_bars(total_lines, cur_line)
     local max_ftr_w = w - PAD_X * 2
     local show_ble = display.measure(left_ftr) + bw + 12 <= max_ftr_w
     if show_ble then
-        display.text(w - bw - PAD_X, h - FOOTER_H + 3, ble_label, true)
+        display.text(w - bw - PAD_X, h - FOOTER_H + 3, ble_label, fg)
         max_ftr_w = max_ftr_w - bw - 12
     end
-    display.text(PAD_X, h - FOOTER_H + 3, truncate_to_width(left_ftr, max_ftr_w), true)
+    display.text(PAD_X, h - FOOTER_H + 3, truncate_to_width(left_ftr, max_ftr_w), fg)
 end
 
 local function draw_list_overlay(title, items, sel_idx, top_idx)
+    local fg, bg = theme_colors()
     local w = display.width()
     local h = display.height()
     display.set_font("mono-16")
     local row_h = 20
     local y = HEADER_H + 4
-    display.text(PAD_X, y, truncate_to_width(title, w - PAD_X * 2), true)
-    display.hline(PAD_X, y + 18, w - PAD_X * 2, true)
+    display.text(PAD_X, y, truncate_to_width(title, w - PAD_X * 2), fg)
+    display.hline(PAD_X, y + 18, w - PAD_X * 2, fg)
     y = y + 22
 
     local max_rows = math.max(1, math.floor((h - FOOTER_H - y - 4) / row_h))
@@ -612,10 +628,10 @@ local function draw_list_overlay(title, items, sel_idx, top_idx)
     for i = top_idx, math.min(#items, top_idx + max_rows - 1) do
         local label = truncate_to_width(items[i].label, w - PAD_X * 2 - 8)
         if i == sel_idx then
-            display.rect(PAD_X, y, w - PAD_X * 2, row_h - 1, true, true)
-            display.text(PAD_X + 4, y + 2, label, false)
+            display.rect(PAD_X, y, w - PAD_X * 2, row_h - 1, fg, true)
+            display.text(PAD_X + 4, y + 2, label, bg)
         else
-            display.text(PAD_X + 4, y + 2, label, true)
+            display.text(PAD_X + 4, y + 2, label, fg)
         end
         y = y + row_h
     end
@@ -623,7 +639,8 @@ local function draw_list_overlay(title, items, sel_idx, top_idx)
 end
 
 local function draw_editor()
-    display.clear(false)
+    local fg, bg = theme_colors()
+    display.clear(bg)
 
     if state.mode == "browser" or state.mode == "new_item" or
        state.mode == "rename_item" or state.mode == "confirm_delete" then
@@ -645,17 +662,17 @@ local function draw_editor()
         display.set_font("mono-16")
         local st = usb.msc_status()
         local y = HEADER_H + 14
-        display.text(PAD_X, y, "USB-C Drive Mode (MicroSD)", true)
-        display.hline(PAD_X, y + 18, w - PAD_X * 2, true)
+        display.text(PAD_X, y, "USB-C Drive Mode (MicroSD)", fg)
+        display.hline(PAD_X, y + 18, w - PAD_X * 2, fg)
         y = y + 30
         local link_msg = st.attached and "Status: Host PC Connected" or "Status: Connect USB-C to PC"
-        display.text(PAD_X, y, truncate_to_width(link_msg, w - PAD_X * 2), true)
+        display.text(PAD_X, y, truncate_to_width(link_msg, w - PAD_X * 2), fg)
         y = y + 24
-        display.text(PAD_X, y, truncate_to_width("Edits paused; SD exposed as drive.", w - PAD_X * 2), true)
+        display.text(PAD_X, y, truncate_to_width("Edits paused; SD exposed as drive.", w - PAD_X * 2), fg)
         y = y + 22
-        display.text(PAD_X, y, truncate_to_width("Eject safely on PC, or press", w - PAD_X * 2), true)
+        display.text(PAD_X, y, truncate_to_width("Eject safely on PC, or press", w - PAD_X * 2), fg)
         y = y + 20
-        display.text(PAD_X, y, truncate_to_width("Esc / Ctrl+U / KEY to sync & exit.", w - PAD_X * 2), true)
+        display.text(PAD_X, y, truncate_to_width("Esc / Ctrl+U / KEY to sync & exit.", w - PAD_X * 2), fg)
         display.flush()
         return
     end
@@ -670,7 +687,7 @@ local function draw_editor()
         if ln_idx > total_lines then break end
         local txt, ln_start, ln_len = state.doc:line(ln_idx)
         if txt then
-            display.text(PAD_X, y, txt, true)
+            display.text(PAD_X, y, txt, fg)
 
             -- Highlight active search match if it intersects this line
             if state.match_pos ~= nil and state.match_len > 0 then
@@ -683,15 +700,15 @@ local function draw_editor()
                     local seg = txt:sub(s_off + 1, e_off)
                     local hx = PAD_X + display.measure(prefix)
                     local hw = display.measure(seg)
-                    display.rect(hx, y, hw, line_h - 1, true, true)
-                    display.text(hx, y, seg, false)
+                    display.rect(hx, y, hw, line_h - 1, fg, true)
+                    display.text(hx, y, seg, bg)
                 end
             end
 
             if ln_idx == cur_line then
                 local cx = PAD_X + col_px
                 if cx >= display.width() - 2 then cx = display.width() - 3 end
-                display.rect(cx, y + 1, 2, line_h - 3, true, true)
+                display.rect(cx, y + 1, 2, line_h - 3, fg, true)
             end
         end
         y = y + line_h
@@ -725,6 +742,12 @@ local function toggle_rotation()
     keep_cursor_visible()
     save_session()
     set_status("Rotation: " .. state.rotation, 1800)
+end
+
+local function toggle_dark_mode()
+    state.dark_mode = not state.dark_mode
+    save_session()
+    set_status("Theme: " .. (state.dark_mode and "Dark" or "Light"), 1800)
 end
 
 local function move_vertical(delta)
@@ -1188,6 +1211,9 @@ local function handle_menu_key(ev)
         elseif item.action == "rotate" then
             toggle_rotation()
             state.mode = ret_mode
+        elseif item.action == "dark_mode" then
+            toggle_dark_mode()
+            state.mode = ret_mode
         elseif item.action == "ble_scan" then
             ble.scan(6)
             state.mode = ret_mode
@@ -1223,6 +1249,7 @@ end
 -- ==================== Boot & Event Loop ====================
 
 local cfg = load_session()
+state.dark_mode = (cfg.dark_mode == "true")
 if cfg.rotation == "portrait" or cfg.rotation == "landscape" then
     state.rotation = cfg.rotation
     display.set_rotation(state.rotation)

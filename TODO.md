@@ -59,8 +59,10 @@
 ---
 
 ## Goal 6 — Feature Requests
-- [ ] **Dark Mode:**
-  - Add an inverted color scheme toggle (white text on black background) in `Ctrl+P` / session config across editor, overlays, and status bars.
+- [x] **Dark Mode:**
+  - Added Dark Mode (white text on black background, preserving a black top header bar with a white bottom divider) across editor, overlays, prompts, USB-C screen, and status bars, persisted in `/lfs/.state/session.cfg` and toggleable in `Ctrl+P`.
+- [x] **Dark Mode Hardware QA:**
+  - Verified Dark Mode visual contrast, header divider, search highlights, and overlay selection bars on-device.
 - [ ] **Backlight:**
   - Add backlight / frontlight brightness control and toggle (if fitted via expansion/hardware mod, or verify board hardware support).
 - [ ] **Sound:**
