@@ -12,6 +12,7 @@
 --   BOOT short   : Scan & pair BLE HID keyboard
 
 local PROJECTS_ROOT = "/lfs/projects"
+local LUA_DIR       = PROJECTS_ROOT .. "/_lua"
 local SESSION_PATH  = "/lfs/.state/session.cfg"
 local WAL_PATH      = "/lfs/.state/journal.wal"
 local SNAPSHOT_INTERVAL_MS = 300000 -- 5 minutes
@@ -35,7 +36,7 @@ local state = {
     dark_mode = false,
     doc = nil,
 
-    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "usb_msc"
+    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "usb_msc" | "repl"
     status_msg = nil,
     status_until = 0,
     last_edit_ms = 0,
@@ -65,11 +66,35 @@ local state = {
     menu_idx = 1,
     menu_top = 1,
     menu_return_mode = "edit",
+
+    -- REPL state
+    repl = {
+        cwd = "/lfs/projects",
+        input = "",
+        cursor = 0,
+        multi = nil,
+        lines = {},
+        scroll = 0,
+        history = {},
+        hist_idx = 0,
+        saved_input = "",
+        env = nil,
+        user_cmds = {},
+        inline_open = false,
+        last_live_flush_ms = 0,
+        return_mode = "edit",
+    },
 }
 
 local function set_status(msg, ms)
     state.status_msg = msg
     state.status_until = sys.uptime_ms() + (ms or 2500)
+end
+
+local function ensure_lua_dir()
+    if not fs.is_dir(LUA_DIR) then
+        fs.mkdir(LUA_DIR)
+    end
 end
 
 local function load_session()
@@ -267,10 +292,635 @@ local function exit_usb_drive_mode()
     return true
 end
 
+-- ==================== Lua REPL Engine ====================
+
+local REPL_MAX_LINES   = 200
+local REPL_MAX_HISTORY = 32
+local draw_repl_live = nil
+
+local function repl_log(msg)
+    local r = state.repl
+    r.inline_open = false
+    local s = tostring(msg or "")
+    s = s:gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\t", "    ")
+    local start = 1
+    while true do
+        local nl = s:find("\n", start, true)
+        local line = nl and s:sub(start, nl - 1) or s:sub(start)
+        line = line:gsub("[%c]", "")
+        r.lines[#r.lines + 1] = line
+        if not nl then break end
+        start = nl + 1
+    end
+    while #r.lines > REPL_MAX_LINES do
+        table.remove(r.lines, 1)
+    end
+    r.scroll = 0
+end
+
+local function repl_append_inline(msg)
+    local r = state.repl
+    local s = tostring(msg or ""):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\t", "    ")
+    local start = 1
+    while true do
+        local nl = s:find("\n", start, true)
+        local seg = (nl and s:sub(start, nl - 1) or s:sub(start)):gsub("[%c]", "")
+        if #seg > 0 or not nl then
+            if not r.inline_open then
+                r.lines[#r.lines + 1] = ""
+                r.inline_open = true
+                while #r.lines > REPL_MAX_LINES do
+                    table.remove(r.lines, 1)
+                end
+            end
+            r.lines[#r.lines] = r.lines[#r.lines] .. seg
+        end
+        if not nl then break end
+        r.inline_open = false
+        start = nl + 1
+    end
+    r.scroll = 0
+end
+
+local function repl_resolve(p)
+    local r = state.repl
+    if p == nil or p == "" then
+        return r.cwd
+    end
+    if p == "~" then
+        return PROJECTS_ROOT
+    end
+    local parts = {}
+    if p:sub(1, 1) ~= "/" then
+        for seg in r.cwd:gmatch("[^/]+") do
+            parts[#parts + 1] = seg
+        end
+    end
+    for seg in p:gmatch("[^/]+") do
+        if seg == ".." then
+            if #parts > 0 then table.remove(parts) end
+        elseif seg ~= "." and seg ~= "" then
+            parts[#parts + 1] = seg
+        end
+    end
+    if #parts == 0 then return "/" end
+    return "/" .. table.concat(parts, "/")
+end
+
+local function repl_basename(p)
+    local b = p:match("([^/]+)$")
+    return b or p
+end
+
+local function repl_scan_cmds()
+    local r = state.repl
+    r.user_cmds = {}
+    if not fs.is_dir(LUA_DIR) then return end
+    for _, ent in ipairs(fs.list(LUA_DIR)) do
+        if not ent.is_dir then
+            local name = ent.name:match("^CMD_(.+)%.lua$")
+            if name and #name > 0 then
+                r.user_cmds[name] = LUA_DIR .. "/" .. ent.name
+            end
+        end
+    end
+end
+
+local function exit_repl()
+    local target = state.repl.return_mode or "edit"
+    if target == "repl" or target == "menu" or target == "usb_msc" then
+        target = "edit"
+    end
+    state.repl.multi = nil
+    state.mode = target
+    set_status("Exited REPL", 1500)
+end
+
+local function repl_init_env()
+    local r = state.repl
+    if r.env then return r.env end
+
+    local env
+    local function repl_print(...)
+        local n = select("#", ...)
+        local out = {}
+        for i = 1, n do
+            out[i] = tostring(select(i, ...))
+        end
+        repl_log(table.concat(out, "  "))
+    end
+
+    local function ensure_sd_if_needed(path)
+        if path:match("^/sdcard") and not sd.mounted() then
+            sd.mount()
+        end
+    end
+
+    local function cmd_pwd()
+        repl_log(r.cwd)
+        return r.cwd
+    end
+
+    local function cmd_cd(p)
+        if p == nil or p == "" then
+            r.cwd = PROJECTS_ROOT
+            return r.cwd
+        end
+        local target = repl_resolve(p)
+        if target == "/" then
+            r.cwd = "/"
+            return r.cwd
+        end
+        ensure_sd_if_needed(target)
+        if target == "/sdcard" and not sd.mounted() then
+            repl_log("cd: MicroSD not mounted")
+            return nil
+        end
+        if fs.is_dir(target) then
+            r.cwd = target
+            return r.cwd
+        end
+        repl_log("cd: not a directory: " .. target)
+        return nil
+    end
+
+    local function cmd_ls(p)
+        local target = repl_resolve(p)
+        if target == "/" then
+            repl_log("[DIR] lfs")
+            if sd.mounted() or sd.mount() then
+                repl_log("[DIR] sdcard")
+            end
+            return
+        end
+        ensure_sd_if_needed(target)
+        if not fs.is_dir(target) then
+            if fs.exists(target) then
+                repl_log(target)
+            else
+                repl_log("ls: not found: " .. target)
+            end
+            return
+        end
+        local items = fs.list(target)
+        if #items == 0 then
+            repl_log("(empty)")
+            return
+        end
+        for _, ent in ipairs(items) do
+            if ent.is_dir then
+                repl_log("[DIR] " .. ent.name)
+            else
+                repl_log(string.format("%6d %s", ent.size or 0, ent.name))
+            end
+        end
+    end
+
+    local function cmd_cat(p, max_bytes)
+        if not p or p == "" then
+            repl_log("usage: cat <file>")
+            return nil
+        end
+        local target = repl_resolve(p)
+        ensure_sd_if_needed(target)
+        local data = fs.read(target)
+        if not data then
+            repl_log("cat: cannot read " .. target)
+            return nil
+        end
+        local cap = max_bytes or 4096
+        if #data > cap then
+            repl_log(data:sub(1, cap))
+            repl_log(string.format("... (%d/%d bytes shown)", cap, #data))
+        else
+            repl_log(data)
+        end
+        return data
+    end
+
+    local function cmd_mkdir(p)
+        if not p or p == "" then repl_log("usage: mkdir <dir>"); return false end
+        local target = repl_resolve(p)
+        ensure_sd_if_needed(target)
+        if fs.mkdir(target) then
+            repl_log("mkdir: " .. target)
+            return true
+        end
+        repl_log("mkdir failed: " .. target)
+        return false
+    end
+
+    local function cmd_touch(p)
+        if not p or p == "" then repl_log("usage: touch <file>"); return false end
+        local target = repl_resolve(p)
+        ensure_sd_if_needed(target)
+        if fs.exists(target) then
+            repl_log("exists: " .. target)
+            return true
+        end
+        if fs.write_atomic(target, "") then
+            repl_log("created: " .. target)
+            return true
+        end
+        repl_log("touch failed: " .. target)
+        return false
+    end
+
+    local function cmd_cp(src, dst)
+        if not src or not dst or src == "" or dst == "" then
+            repl_log("usage: cp <src> <dst>")
+            return false
+        end
+        local s_path = repl_resolve(src)
+        local d_path = repl_resolve(dst)
+        ensure_sd_if_needed(s_path)
+        ensure_sd_if_needed(d_path)
+        if fs.is_dir(d_path) then
+            d_path = (d_path == "/" and "" or d_path) .. "/" .. repl_basename(s_path)
+        end
+        local data = fs.read(s_path)
+        if not data then
+            repl_log("cp: cannot read " .. s_path)
+            return false
+        end
+        if fs.write_atomic(d_path, data) then
+            repl_log("copied -> " .. d_path)
+            return true
+        end
+        repl_log("cp failed -> " .. d_path)
+        return false
+    end
+
+    local function cmd_mv(src, dst)
+        if not src or not dst or src == "" or dst == "" then
+            repl_log("usage: mv <src> <dst>")
+            return false
+        end
+        local s_path = repl_resolve(src)
+        local d_path = repl_resolve(dst)
+        ensure_sd_if_needed(s_path)
+        ensure_sd_if_needed(d_path)
+        if fs.is_dir(d_path) then
+            d_path = (d_path == "/" and "" or d_path) .. "/" .. repl_basename(s_path)
+        end
+        if fs.rename(s_path, d_path) then
+            local o_rel = s_path:match("^/lfs/projects/(.+)$")
+            local n_rel = d_path:match("^/lfs/projects/(.+)$")
+            if o_rel and n_rel then
+                sd.sync_rename(o_rel, n_rel)
+            end
+            repl_log("moved -> " .. d_path)
+            return true
+        end
+        repl_log("mv failed: " .. s_path)
+        return false
+    end
+
+    local function cmd_rm(p, rec)
+        if not p or p == "" then repl_log("usage: rm [-r] <path>"); return false end
+        local target = repl_resolve(p)
+        if target == "/" or target == "/lfs" or target == "/lfs/.state" or
+           target == PROJECTS_ROOT or target == LUA_DIR or target == "/sdcard" then
+            repl_log("rm: protected path: " .. target)
+            return false
+        end
+        ensure_sd_if_needed(target)
+        if not fs.exists(target) then
+            repl_log("rm: not found: " .. target)
+            return false
+        end
+        if fs.remove(target, rec == true) then
+            local rel = target:match("^/lfs/projects/(.+)$")
+            if rel then sd.sync_delete(rel, rec == true) end
+            repl_log("removed: " .. target)
+            return true
+        end
+        repl_log("rm failed (dir needs -r): " .. target)
+        return false
+    end
+
+    local function cmd_df()
+        local tot, used = fs.info()
+        local mem = sys.free_mem()
+        repl_log(string.format("LFS : %d / %d KB used", math.floor((used or 0) / 1024), math.floor((tot or 0) / 1024)))
+        if sd.mounted() or sd.mount() then
+            local stot, sfree = sd.info()
+            repl_log(string.format("SD  : %d / %d MB free", math.floor((sfree or 0) / (1024 * 1024)), math.floor((stot or 0) / (1024 * 1024))))
+        else
+            repl_log("SD  : not mounted")
+        end
+        repl_log(string.format("MEM : PSRAM %dK | SRAM %dK", math.floor((mem.psram or 0) / 1024), math.floor((mem.internal or 0) / 1024)))
+    end
+
+    local function cmd_loadfile(p, mode, lenv)
+        if not p or p == "" then return nil, "missing filename" end
+        local target = repl_resolve(p)
+        ensure_sd_if_needed(target)
+        if not fs.exists(target) and not p:match("%.%w+$") then
+            local with_ext = repl_resolve(p .. ".lua")
+            if fs.exists(with_ext) then target = with_ext end
+        end
+        if not fs.exists(target) and not p:find("/", 1, true) then
+            local lua_cand = LUA_DIR .. "/" .. p
+            if fs.exists(lua_cand) then
+                target = lua_cand
+            elseif not p:match("%.%w+$") and fs.exists(lua_cand .. ".lua") then
+                target = lua_cand .. ".lua"
+            end
+        end
+        local src = fs.read(target)
+        if not src then
+            return nil, "cannot open " .. target
+        end
+        return load(src, "@" .. target, mode or "t", lenv or env)
+    end
+
+    local function cmd_run(p, ...)
+        if not p or p == "" then
+            repl_log("usage: run <file.lua>")
+            return nil
+        end
+        local fn, lerr = cmd_loadfile(p, "t", env)
+        if not fn then
+            repl_log("run error: " .. tostring(lerr))
+            return nil
+        end
+        local args = table.pack(...)
+        local res = table.pack(xpcall(function()
+            return fn(table.unpack(args, 1, args.n))
+        end, debug.traceback))
+        if not res[1] then
+            repl_log(tostring(res[2]))
+            return nil
+        end
+        if res.n > 1 then
+            local out = {}
+            for i = 2, res.n do
+                out[#out + 1] = tostring(res[i])
+            end
+            repl_log(table.concat(out, "\t"))
+        end
+        return table.unpack(res, 2, res.n)
+    end
+
+    local function cmd_cls()
+        r.lines = {}
+        r.scroll = 0
+    end
+
+    local function cmd_edit(p)
+        if not p or p == "" then
+            repl_log("usage: edit <file.lua>")
+            return false
+        end
+        local bare = not p:find("/", 1, true) and not r.cwd:match("^/lfs/projects/[^/]+$")
+        local target = bare and (LUA_DIR .. "/" .. p) or repl_resolve(p)
+        if not fs.exists(target) and not repl_basename(p):match("%.%w+$") then
+            target = target .. ".lua"
+        end
+        local proj, file = target:match("^/lfs/projects/([^/]+)/([^/]+)$")
+        if not proj or not file then
+            repl_log("edit: path must be under /lfs/projects/<dir>/ (or _lua)")
+            return false
+        end
+        if fs.is_dir(target) then
+            repl_log("edit: is a directory: " .. target)
+            return false
+        end
+        if proj == "_lua" then
+            ensure_lua_dir()
+        end
+        if not fs.exists(target) then
+            fs.write_atomic(target, "")
+        end
+        if open_document(proj, file, 0, 1) then
+            state.mode = "edit"
+            set_status("Editing " .. proj .. "/" .. file, 2200)
+            return true
+        end
+        return false
+    end
+
+    local function cmd_help()
+        repl_scan_cmds()
+        repl_log("FS: pwd, cd [d], ls [d], cat <f>, mkdir <d>, touch <f>, cp <s> <d>, mv <s> <d>, rm [-r] <p>, df")
+        repl_log("Lua: run <file.lua>, edit <file.lua>, dofile, loadfile, clear, exit")
+        local ucmds = {}
+        for name in pairs(r.user_cmds) do ucmds[#ucmds + 1] = name end
+        table.sort(ucmds)
+        if #ucmds > 0 then
+            repl_log("User (_lua/CMD_*): " .. table.concat(ucmds, ", "))
+        end
+        repl_log("Keys: Up/Dn Hist, PgUp/Dn Scroll, ^L Clr, ^C Cancel, ^P Menu")
+    end
+
+    env = {
+        print = repl_print,
+        resolve = repl_resolve,
+        pwd = cmd_pwd,
+        cd = cmd_cd,
+        ls = cmd_ls,
+        cat = cmd_cat,
+        mkdir = cmd_mkdir,
+        touch = cmd_touch,
+        cp = cmd_cp,
+        mv = cmd_mv,
+        rm = cmd_rm,
+        df = cmd_df,
+        run = cmd_run,
+        edit = cmd_edit,
+        dofile = function(p) return assert(cmd_loadfile(p, "t", env))() end,
+        loadfile = cmd_loadfile,
+        clear = cmd_cls,
+        cls = cmd_cls,
+        help = cmd_help,
+        exit = exit_repl,
+        quit = exit_repl,
+        io = setmetatable({
+            write = function(...)
+                local out = {}
+                for i = 1, select("#", ...) do
+                    out[i] = tostring(select(i, ...))
+                end
+                repl_append_inline(table.concat(out))
+                if draw_repl_live and (sys.uptime_ms() - r.last_live_flush_ms >= 5) then
+                    draw_repl_live()
+                    r.last_live_flush_ms = sys.uptime_ms()
+                end
+            end,
+        }, { __index = io }),
+        os = setmetatable({
+            exit = exit_repl,
+        }, { __index = os }),
+    }
+    setmetatable(env, { __index = _G })
+    r.env = env
+    return env
+end
+
+local function repl_split_args(rest)
+    local args = {}
+    local i = 1
+    local n = #rest
+    while i <= n do
+        while i <= n and rest:sub(i, i):match("%s") do i = i + 1 end
+        if i > n then break end
+        local q = rest:sub(i, i)
+        if q == '"' or q == "'" then
+            i = i + 1
+            local s = i
+            while i <= n and rest:sub(i, i) ~= q do i = i + 1 end
+            args[#args + 1] = rest:sub(s, i - 1)
+            if i <= n then i = i + 1 end
+        else
+            local s = i
+            while i <= n and not rest:sub(i, i):match("%s") do i = i + 1 end
+            args[#args + 1] = rest:sub(s, i - 1)
+        end
+    end
+    return args
+end
+
+local REPL_SHELL_CMDS = {
+    exit = true, quit = true, help = true, clear = true, cls = true,
+    pwd = true, df = true, ls = true, cd = true, cat = true,
+    mkdir = true, touch = true, cp = true, mv = true, rm = true, run = true,
+    edit = true,
+}
+
+local function repl_eval_line(raw_line)
+    local r = state.repl
+    local env = repl_init_env()
+    local trimmed = raw_line:match("^%s*(.-)%s*$")
+
+    if r.multi and (trimmed == "exit" or trimmed == "quit") then
+        repl_log(">> " .. raw_line)
+        exit_repl()
+        return
+    end
+
+    if not r.multi then
+        repl_log("> " .. raw_line)
+        if trimmed == "" then return end
+        if r.history[#r.history] ~= raw_line then
+            r.history[#r.history + 1] = raw_line
+            if #r.history > REPL_MAX_HISTORY then
+                table.remove(r.history, 1)
+            end
+        end
+        r.hist_idx = 0
+
+        local cmd, rest = trimmed:match("^([%a_][%w_%-]*)%s*(.*)$")
+        if cmd then
+            if not REPL_SHELL_CMDS[cmd] and not r.user_cmds[cmd] then
+                repl_scan_cmds()
+            end
+            if REPL_SHELL_CMDS[cmd] or r.user_cmds[cmd] then
+                local next_ch = trimmed:sub(#cmd + 1, #cmd + 1)
+                local r1 = rest:sub(1, 1)
+                local is_shell = (next_ch == "") or (
+                    next_ch:match("%s") and
+                    r1 ~= "=" and r1 ~= "(" and r1 ~= "[" and r1 ~= "{" and
+                    r1 ~= "," and r1 ~= "+" and r1 ~= "*" and
+                    not rest:match("^==") and not rest:match("^~=")
+                )
+                if is_shell then
+                    local args = repl_split_args(rest)
+                    if REPL_SHELL_CMDS[cmd] then
+                        if cmd == "rm" then
+                            local rec = false
+                            local targets = {}
+                            for _, a in ipairs(args) do
+                                if a == "-r" or a == "-rf" or a == "-fr" then
+                                    rec = true
+                                else
+                                    targets[#targets + 1] = a
+                                end
+                            end
+                            env.rm(targets[1], rec)
+                        else
+                            env[cmd](table.unpack(args))
+                        end
+                    else
+                        env.run(r.user_cmds[cmd], table.unpack(args))
+                    end
+                    return
+                end
+            end
+        end
+    else
+        repl_log(">> " .. raw_line)
+    end
+
+    local src = r.multi and (r.multi .. "\n" .. raw_line) or raw_line
+    local is_expr = false
+    local fn, err = nil, nil
+    if not r.multi then
+        fn, err = load("return " .. src, "=repl", "t", env)
+        if fn then
+            is_expr = true
+        end
+    end
+    if not fn then
+        fn, err = load(src, "=repl", "t", env)
+    end
+    if not fn then
+        if err and err:sub(-5) == "<eof>" then
+            r.multi = src
+            return
+        end
+        r.multi = nil
+        repl_log("syntax: " .. tostring(err))
+        return
+    end
+
+    r.multi = nil
+    local res = table.pack(xpcall(fn, debug.traceback))
+    if not res[1] then
+        repl_log(tostring(res[2]))
+    elseif is_expr and res.n > 1 then
+        local out = {}
+        for i = 2, res.n do
+            out[#out + 1] = tostring(res[i])
+        end
+        repl_log(table.concat(out, "\t"))
+    end
+end
+
+local function enter_repl()
+    if usb.msc_active() or state.mode == "usb_msc" then
+        exit_usb_drive_mode()
+    end
+    if state.doc and state.doc:dirty() then
+        save_current_doc(true, true)
+    else
+        save_session()
+    end
+    ensure_lua_dir()
+    local r = state.repl
+    repl_init_env()
+    repl_scan_cmds()
+    if #r.lines == 0 then
+        repl_log("Lua " .. _VERSION:gsub("^Lua ", "") .. " REPL ('help', 'run', 'edit', 'exit')")
+    end
+    local prev = (state.mode == "menu") and (state.menu_return_mode or "edit") or state.mode
+    if prev ~= "repl" then
+        if prev == "usb_msc" or prev == "menu" then
+            prev = "edit"
+        end
+        r.return_mode = prev
+    end
+    r.input = ""
+    r.cursor = 0
+    r.multi = nil
+    r.scroll = 0
+    state.mode = "repl"
+end
+
 local function find_fallback_doc()
     local projs = fs.list(PROJECTS_ROOT)
     for _, p in ipairs(projs) do
-        if p.is_dir then
+        if p.is_dir and p.name ~= "_lua" then
             local files = fs.list(PROJECTS_ROOT .. "/" .. p.name)
             for _, f in ipairs(files) do
                 if not f.is_dir then
@@ -289,7 +939,7 @@ local function refresh_browser()
     state.browser_items = {}
     if state.browser_level == "projects" then
         for _, ent in ipairs(fs.list(PROJECTS_ROOT)) do
-            if ent.is_dir then
+            if ent.is_dir and ent.name ~= "_lua" then
                 state.browser_items[#state.browser_items + 1] = {
                     label = "[DIR] " .. ent.name,
                     name = ent.name,
@@ -358,6 +1008,17 @@ local function open_menu()
         label = "  Theme: " .. (state.dark_mode and "Switch to Light Mode" or "Switch to Dark Mode"),
         action = "dark_mode",
     }
+    if state.mode == "repl" or (state.mode == "menu" and state.menu_return_mode == "repl") then
+        state.menu_items[#state.menu_items + 1] = {
+            label = "  Lua REPL: Exit to Editor",
+            action = "repl_exit",
+        }
+    else
+        state.menu_items[#state.menu_items + 1] = {
+            label = "  Lua REPL (Interactive Shell)",
+            action = "repl",
+        }
+    end
     state.menu_items[#state.menu_items + 1] = {
         label = "  BLE: Scan & Pair Keyboard",
         action = "ble_scan",
@@ -545,10 +1206,15 @@ local function draw_status_bars(total_lines, cur_line)
     end
     local dirty_mark = (state.doc and state.doc:dirty()) and "*" or ""
     local wc = state.doc and state.doc:word_count() or 0
-    local right_hdr = string.format("%dw %s %d%%", wc, hhmm, pct)
+    local right_hdr = (state.mode == "repl")
+        and string.format("%s %d%%", hhmm, pct)
+        or string.format("%dw %s %d%%", wc, hhmm, pct)
     local rw = display.measure(right_hdr)
 
-    local left_hdr = truncate_to_width(state.project .. "/" .. state.file .. dirty_mark, w - rw - 18)
+    local left_src = (state.mode == "repl")
+        and ("REPL:" .. state.repl.cwd)
+        or (state.project .. "/" .. state.file .. dirty_mark)
+    local left_hdr = truncate_to_width(left_src, w - rw - 18)
     display.text(PAD_X, 3, left_hdr, false)
     display.text(w - rw - PAD_X, 3, right_hdr, false)
 
@@ -596,6 +1262,8 @@ local function draw_status_bars(total_lines, cur_line)
         left_ftr = "Enter=Select Esc=Back"
     elseif state.mode == "usb_msc" then
         left_ftr = "Esc / Ctrl+U / KEY = Exit"
+    elseif state.mode == "repl" then
+        left_ftr = (w >= 360) and "PgUp/Dn ^L=Clr ^P=Menu exit" or "^L=Clr ^P=Menu exit"
     else
         left_ftr = string.format("L%d/%d %s", cur_line, total_lines, state.font_id)
     end
@@ -638,6 +1306,81 @@ local function draw_list_overlay(title, items, sel_idx, top_idx)
     return top_idx
 end
 
+local function wrap_repl_line(raw, cols, out)
+    if #raw <= cols then
+        out[#out + 1] = raw
+        return
+    end
+    local pos = 1
+    while pos <= #raw do
+        if #raw - pos + 1 <= cols then
+            out[#out + 1] = raw:sub(pos)
+            break
+        end
+        local chunk = raw:sub(pos, pos + cols - 1)
+        if raw:sub(pos + cols, pos + cols) == " " then
+            out[#out + 1] = chunk
+            pos = pos + cols + 1
+        else
+            local sp = chunk:match(".*()%s")
+            if sp and sp > math.floor(cols / 3) then
+                out[#out + 1] = raw:sub(pos, pos + sp - 2)
+                pos = pos + sp
+            else
+                out[#out + 1] = chunk
+                pos = pos + cols
+            end
+        end
+    end
+end
+
+local function draw_repl()
+    local fg = theme_colors()
+    local r = state.repl
+    local w = display.width()
+    local h = display.height()
+
+    display.set_font("mono-16b")
+    local _, _, line_h = display.font()
+    local char_w = math.max(1, (display.measure("M")))
+    local cols = math.max(10, math.floor((w - PAD_X * 2) / char_w))
+
+    local vis_lines = {}
+    for _, raw in ipairs(r.lines) do
+        wrap_repl_line(raw, cols, vis_lines)
+    end
+
+    local y_top = HEADER_H + 3
+    local y_bot = h - FOOTER_H - 2
+    local total_rows = math.max(2, math.floor((y_bot - y_top) / line_h))
+    local out_rows = total_rows - 1
+    local max_scroll = math.max(0, #vis_lines - out_rows)
+    if r.scroll > max_scroll then r.scroll = max_scroll end
+    if r.scroll < 0 then r.scroll = 0 end
+
+    local first_vis = math.max(1, #vis_lines - out_rows - r.scroll + 1)
+    local last_vis = math.min(#vis_lines, first_vis + out_rows - 1)
+
+    local y = y_top
+    for i = first_vis, last_vis do
+        display.text(PAD_X, y, vis_lines[i], fg)
+        y = y + line_h
+    end
+
+    local prompt = r.multi and ">> " or "> "
+    local avail_cols = math.max(4, cols - #prompt - 1)
+    local view_start = 1
+    if r.cursor >= avail_cols then
+        view_start = r.cursor - avail_cols + 2
+    end
+    local slice = r.input:sub(view_start, view_start + avail_cols - 1)
+    display.text(PAD_X, y, prompt .. slice, fg)
+
+    local cx = PAD_X + (#prompt + (r.cursor - (view_start - 1))) * char_w
+    if cx >= w - 2 then cx = w - 3 end
+    display.rect(cx, y + 1, 2, line_h - 3, fg, true)
+end
+
 local function draw_editor()
     local fg, bg = theme_colors()
     display.clear(bg)
@@ -654,6 +1397,11 @@ local function draw_editor()
     elseif state.mode == "menu" then
         draw_status_bars(1, 1)
         state.menu_top = draw_list_overlay("Settings & Fonts", state.menu_items, state.menu_idx, state.menu_top)
+        display.flush()
+        return
+    elseif state.mode == "repl" then
+        draw_status_bars(1, 1)
+        draw_repl()
         display.flush()
         return
     elseif state.mode == "usb_msc" then
@@ -717,6 +1465,12 @@ local function draw_editor()
     draw_status_bars(total_lines, cur_line)
     display.set_font(state.font_id)
     display.flush()
+end
+
+draw_repl_live = function()
+    if state.mode == "repl" then
+        draw_editor()
+    end
 end
 
 -- ==================== Input Handlers ====================
@@ -1053,8 +1807,8 @@ local function handle_rename_item_key(ev)
             if state.browser_level == "projects" then
                 local old_p = PROJECTS_ROOT .. "/" .. item.name
                 local new_p = PROJECTS_ROOT .. "/" .. name
-                if fs.exists(new_p) then
-                    set_status("Project already exists", 2200)
+                if name == "_lua" or fs.exists(new_p) then
+                    set_status(name == "_lua" and "Reserved name" or "Project already exists", 2200)
                 elseif fs.rename(old_p, new_p) then
                     sd.sync_rename(item.name, name)
                     if state.project == item.name then
@@ -1162,10 +1916,14 @@ local function handle_new_item_key(ev)
         local name = state.new_name:gsub("[^%w%._%-]", "")
         if #name > 0 then
             if state.browser_level == "projects" then
-                fs.mkdir(PROJECTS_ROOT .. "/" .. name)
-                state.browser_project = name
-                state.browser_level = "files"
-                refresh_browser()
+                if name == "_lua" then
+                    set_status("Reserved name", 2200)
+                else
+                    fs.mkdir(PROJECTS_ROOT .. "/" .. name)
+                    state.browser_project = name
+                    state.browser_level = "files"
+                    refresh_browser()
+                end
             else
                 if not name:match("%.%w+$") then name = name .. ".txt" end
                 local full = PROJECTS_ROOT .. "/" .. state.browser_project .. "/" .. name
@@ -1214,6 +1972,10 @@ local function handle_menu_key(ev)
         elseif item.action == "dark_mode" then
             toggle_dark_mode()
             state.mode = ret_mode
+        elseif item.action == "repl" then
+            enter_repl()
+        elseif item.action == "repl_exit" then
+            exit_repl()
         elseif item.action == "ble_scan" then
             ble.scan(6)
             state.mode = ret_mode
@@ -1270,6 +2032,7 @@ if wal_doc_path and wal_recs and wal_recs > 0 and fs.exists(wal_doc_path) then
         init_file = wf
     end
 end
+ensure_lua_dir()
 if not init_proj or not init_file or not fs.exists(PROJECTS_ROOT .. "/" .. init_proj .. "/" .. init_file) then
     init_proj, init_file = find_fallback_doc()
 end
@@ -1292,6 +2055,115 @@ local REPEATABLE_KEYS = {
     PageUp    = true,
     PageDown  = true,
 }
+
+local function handle_repl_key(ev)
+    local r = state.repl
+    local k = ev.key
+
+    if ev.ctrl then
+        if k == "l" then
+            r.lines = {}
+            r.scroll = 0
+            return true
+        elseif k == "c" then
+            r.input = ""
+            r.cursor = 0
+            r.multi = nil
+            r.hist_idx = 0
+            repl_log("^C")
+            return true
+        elseif k == "d" and #r.input == 0 and not r.multi then
+            exit_repl()
+            return true
+        elseif k == "Home" or k == "a" then
+            r.cursor = 0
+            return true
+        elseif k == "End" or k == "e" then
+            r.cursor = #r.input
+            return true
+        end
+        return false
+    end
+
+    if ev.char ~= nil then
+        r.input = r.input:sub(1, r.cursor) .. ev.char .. r.input:sub(r.cursor + 1)
+        r.cursor = r.cursor + #ev.char
+        r.hist_idx = 0
+        return true
+    end
+
+    if k == "Enter" or k == "KP_Enter" then
+        local line = r.input
+        r.input = ""
+        r.cursor = 0
+        repl_eval_line(line)
+        return true
+    elseif k == "Backspace" then
+        if r.cursor > 0 then
+            r.input = r.input:sub(1, r.cursor - 1) .. r.input:sub(r.cursor + 1)
+            r.cursor = r.cursor - 1
+            r.hist_idx = 0
+        end
+        return true
+    elseif k == "Delete" then
+        if r.cursor < #r.input then
+            r.input = r.input:sub(1, r.cursor) .. r.input:sub(r.cursor + 2)
+            r.hist_idx = 0
+        end
+        return true
+    elseif k == "Left" then
+        if r.cursor > 0 then r.cursor = r.cursor - 1 end
+        return true
+    elseif k == "Right" then
+        if r.cursor < #r.input then r.cursor = r.cursor + 1 end
+        return true
+    elseif k == "Home" then
+        r.cursor = 0
+        return true
+    elseif k == "End" then
+        r.cursor = #r.input
+        return true
+    elseif k == "Up" then
+        if #r.history > 0 then
+            if r.hist_idx == 0 then
+                r.saved_input = r.input
+                r.hist_idx = #r.history
+            elseif r.hist_idx > 1 then
+                r.hist_idx = r.hist_idx - 1
+            end
+            r.input = r.history[r.hist_idx]
+            r.cursor = #r.input
+        end
+        return true
+    elseif k == "Down" then
+        if r.hist_idx > 0 then
+            if r.hist_idx < #r.history then
+                r.hist_idx = r.hist_idx + 1
+                r.input = r.history[r.hist_idx]
+            else
+                r.hist_idx = 0
+                r.input = r.saved_input or ""
+            end
+            r.cursor = #r.input
+        end
+        return true
+    elseif k == "PageUp" then
+        r.scroll = r.scroll + 6
+        return true
+    elseif k == "PageDown" then
+        r.scroll = math.max(0, r.scroll - 6)
+        return true
+    elseif k == "Escape" then
+        if #r.input > 0 or r.multi then
+            r.input = ""
+            r.cursor = 0
+            r.multi = nil
+            return true
+        end
+        return false
+    end
+    return false
+end
 
 local function dispatch_key(ev)
     if ev.ctrl and ev.key == "p" then
@@ -1318,6 +2190,8 @@ local function dispatch_key(ev)
         return handle_confirm_delete_key(ev)
     elseif state.mode == "menu" then
         return handle_menu_key(ev)
+    elseif state.mode == "repl" then
+        return handle_repl_key(ev)
     elseif state.mode == "usb_msc" then
         if ev.key == "Escape" or (ev.ctrl and ev.key == "u") then
             exit_usb_drive_mode()

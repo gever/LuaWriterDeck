@@ -47,6 +47,19 @@ static bool has_doc_extension(const char *name)
     return (strcasecmp(dot, ".txt") == 0 || strcasecmp(dot, ".md") == 0);
 }
 
+static bool should_reconcile_file(const char *proj_name, const char *file_name)
+{
+    if (has_doc_extension(file_name)) {
+        return true;
+    }
+    if (proj_name != NULL && strcmp(proj_name, "_lua") == 0 &&
+        file_name != NULL && file_name[0] != '\0' && file_name[0] != '.') {
+        const char *dot = strrchr(file_name, '.');
+        return (dot != NULL && strcasecmp(dot, ".lua") == 0);
+    }
+    return false;
+}
+
 static bool is_valid_project_dir(const char *name)
 {
     if (name == NULL || name[0] == '\0' || name[0] == '.') {
@@ -668,7 +681,7 @@ esp_err_t storage_write_manifest(const char *projects_root, const char *manifest
             }
             struct dirent *fent;
             while ((fent = readdir(fdir)) != NULL) {
-                if (!has_doc_extension(fent->d_name)) {
+                if (!should_reconcile_file(pent->d_name, fent->d_name)) {
                     continue;
                 }
                 char fpath[768];
@@ -798,7 +811,7 @@ esp_err_t storage_reconcile_trees(const char *sd_projects_root,
         }
         struct dirent *fent;
         while ((fent = readdir(fdir)) != NULL) {
-            if (!has_doc_extension(fent->d_name)) {
+            if (!should_reconcile_file(pent->d_name, fent->d_name)) {
                 continue;
             }
             char sd_file[768];

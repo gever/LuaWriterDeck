@@ -17,6 +17,8 @@ static bool s_mounted = false;
 
 extern const uint8_t frankenstein_txt_start[] asm("_binary_Frankenstein_txt_start");
 extern const uint8_t frankenstein_txt_end[]   asm("_binary_Frankenstein_txt_end");
+extern const uint8_t cmd_type_lua_start[]     asm("_binary_CMD_type_lua_start");
+extern const uint8_t cmd_type_lua_end[]       asm("_binary_CMD_type_lua_end");
 
 esp_err_t storage_fs_init(void)
 {
@@ -70,6 +72,15 @@ esp_err_t storage_fs_init(void)
             ESP_LOGI(TAG, "Seeded %s", frank_path);
         } else {
             ESP_LOGW(TAG, "Failed to seed Frankenstein.txt");
+        }
+    }
+
+    const char *cmd_type_path = STORAGE_PROJECTS "/_lua/CMD_type.lua";
+    if (!storage_exists(cmd_type_path)) {
+        size_t ct_len = (size_t)(cmd_type_lua_end - cmd_type_lua_start);
+        storage_mkdir_p(STORAGE_PROJECTS "/_lua");
+        if (storage_write_atomic(cmd_type_path, cmd_type_lua_start, ct_len) == ESP_OK) {
+            ESP_LOGI(TAG, "Seeded %s (%u bytes)", cmd_type_path, (unsigned)ct_len);
         }
     }
 

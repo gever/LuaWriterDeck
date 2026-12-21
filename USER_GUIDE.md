@@ -14,6 +14,7 @@
 - **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). On exit or host eject, new or modified `.txt`/`.md` files reconcile back into `/lfs/projects/` (host deletions are ignored for safety).
 - **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
 - **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)**, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `Ctrl+P`.
+- **Interactive Lua REPL:** Built-in Lua 5.4 shell launched from **`Ctrl+P`**, rendered in crisp `mono-16b`, with filesystem helpers (`ls`, `cd`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `df`), `.lua` script execution (`run` / `dofile`), command history, and scrollback.
 - **Software Key Repeat:** Holding `Backspace`, `Delete`, arrow keys, or `PageUp`/`PageDown` repeats automatically (400 ms initial delay, 75 ms repeat interval) even on BLE keyboards that only transmit key-down/key-up transitions.
 
 ---
@@ -152,7 +153,7 @@ Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Project & File Browser, pr
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, or enter/exit USB-C Drive Mode |
+| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, enter/exit USB-C Drive Mode, or launch **Lua REPL** |
 | **`Ctrl+P`** or **`Esc`** | Close menu and return to the previous mode |
 
 The menu also displays live **LittleFS usage (KB)**, **MicroSD free space (MB)** (or `SD:USB` while attached to a host PC), and **free PSRAM (KB)**.
@@ -169,6 +170,31 @@ Flushes any unsaved edits, mirrors `/lfs/projects/` to `/sdcard/projects/`, paus
 
 ---
 
+### Lua REPL (`Ctrl+P` → `Lua REPL`)
+Saves any unsaved editor edits and opens an interactive Lua 5.4 shell rendered in `mono-16b`, displaying `REPL:<cwd>` in the header bar. Both Lua expressions/statements (including multi-line blocks with `>> `) and shell-style commands are supported.
+
+#### Built-In REPL Commands & Helpers
+- **Navigation & Inspection:** `pwd`, `cd [dir]`, `ls [dir]`, `cat <file>`, `df`, `help`, `clear` / `cls`
+- **Filesystem Operations:** `mkdir <dir>`, `touch <file>`, `cp <src> <dst>`, `mv <src> <dst>`, `rm [-r] <path>` *(works across `/lfs` and `/sdcard` when mounted; `/lfs/.state`, `/lfs/projects/_lua`, and mount roots are protected from removal)*
+- **Running & Editing Scripts:** `run <file.lua>` (or `dofile("<file.lua>")` / `loadfile(...)`) resolves relative paths against `cwd` (falling back to `/lfs/projects/_lua/`) and prints return values or stack traces; **`edit <file.lua>`** opens the script (creating it in `/lfs/projects/_lua/` if needed) in the full text editor (`Ctrl+P` → **Lua REPL** saves and returns to the REPL)
+- **Custom `CMD_` Commands:** Any `/lfs/projects/_lua/CMD_<name>.lua` file is automatically discovered when the REPL starts and can be invoked directly as `<name> [args...]` (arguments arrive via `...`). Includes built-in **`CMD_type.lua`** (`type <file> [delay_ms] [max_bytes]`), which prints a file character-by-character with a typewriter delay while leaving Lua's `type(x)` function intact.
+- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+O` Project view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and mirrors/reconciles `.lua` scripts with `/sdcard/projects/_lua` in USB-C Drive Mode
+- **Exit:** Type **`exit`** (or `exit()`, `quit`, `Ctrl+D` on an empty line) to return to the editor
+
+#### REPL Keys
+| Key | Action |
+| :--- | :--- |
+| **`Enter`** / **`KP_Enter`** | Run command or evaluate Lua expression/statement |
+| **`Up`** / **`Down`** | Browse command history *(up to 32 entries; repeats when held)* |
+| **`PageUp`** / **`PageDown`** | Scroll output buffer *(repeats when held)* |
+| **`Left`** / **`Right`** / **`Home`** / **`End`** | Move cursor on the input line *(or `Ctrl+A` / `Ctrl+E`)* |
+| **`Ctrl+L`** | Clear REPL output buffer |
+| **`Ctrl+C`** / **`Esc`** | Clear current line and cancel multi-line continuation |
+| **`Ctrl+D`** | Exit REPL when input line is empty |
+| **`Ctrl+P`** | Open Settings menu (Theme / Rotation / BLE / Storage) and return to REPL |
+
+---
+
 ## Built-In Display Fonts
 
 LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press or `Ctrl+P`). The status bars always use `mono-16`.
@@ -177,7 +203,7 @@ LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press
 
 | Font ID | Source Face | Cell Size | Line Height | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `mono-16b` | `Lat15-TerminusBold16` | 8 × 16 px | 18 px | Compact bold |
+| `mono-16b` | `Lat15-TerminusBold16` | 8 × 16 px | 18 px | Compact bold (also used for Lua REPL) |
 | `mono-16` | `Lat15-Terminus16` | 8 × 16 px | 18 px | Compact regular (also used for header/footer) |
 | `fixed-18` | `Lat15-Fixed18` | 8 × 18 px | 20 px | Narrow 8 px fixed |
 | `x11-9x18` | `9x18.pcf.gz` | 9 × 18 px | 20 px | Classic X11 9×18 |
@@ -194,6 +220,7 @@ LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press
 On first boot, LittleFS is mounted at `/lfs` and seeded with:
 - `/lfs/projects/MyNovel/chapter1.txt` — Starter document.
 - `/lfs/projects/Frankenstein/Frankenstein.txt` — 447 KB plain-text test novel (Project Gutenberg #84).
+- `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` (hidden from Project view, visible in Lua REPL, synced with `/sdcard/projects/_lua/`).
 - `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`, `dark_mode`).
 - `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
 - `/lfs/.state/sd_manifest.txt` — Pre-USB manifest used for MicroSD reconciliation.

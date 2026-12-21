@@ -3,7 +3,9 @@ idf_component_register(
         "src/storage_fs.c"
         "src/storage_sd.c"
     INCLUDE_DIRS "include"
-    EMBED_FILES "../../test/Frankenstein.txt"
+    EMBED_FILES
+        "../../test/Frankenstein.txt"
+        "../../main/CMD_type.lua"
     REQUIRES
         joltwallet__littlefs
         espressif__esp_tinyusb
