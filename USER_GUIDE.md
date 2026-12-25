@@ -4,21 +4,6 @@
 
 ---
 
-## Core Features
-
-- **Instant Boot-to-Cursor Resume:** On a fresh install, boots into the **Folders** browser so you can open a sample or create a new folder (`Ctrl+N`). Once a file has been opened, subsequent boots automatically reopen your last folder, file, cursor byte offset, scroll position, font, screen orientation, and Dark/Light theme from `/lfs/.state/session.cfg`.
-- **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts (such as the included 447 KB `Frankenstein.txt`) in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
-- **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
-- **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
-- **MicroSD Mirroring & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror to `/sdcard/projects/` and RTC-timestamped backups save to `/sdcard/.backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions).
-- **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). On exit or host eject, new or modified `.txt`/`.md` files reconcile back into `/lfs/projects/` (host deletions are ignored for safety).
-- **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
-- **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)**, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `Ctrl+P`.
-- **Interactive Lua REPL:** Built-in Lua 5.4 shell launched from **`Ctrl+P`**, rendered in crisp `mono-16b`, with filesystem helpers (`ls`, `cd`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `df`), `.lua` script execution (`run` / `dofile`), command history, and scrollback.
-- **Software Key Repeat:** Holding `Backspace`, `Delete`, arrow keys, or `PageUp`/`PageDown` repeats automatically (400 ms initial delay, 75 ms repeat interval) even on BLE keyboards that only transmit key-down/key-up transitions.
-
----
-
 ## Hardware Buttons
 
 The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right: `KEY` and 'POWER' and `BOOT`). Short presses trigger on release (after a 30 ms debounce); long presses trigger after holding for **700 ms**.
@@ -268,3 +253,19 @@ LuaWriterDeck mounts the MicroSD card read/write at `/sdcard` without auto-forma
 ### First Use on LuaWriterDeck
 1. Insert the FAT32 MicroSD card into the TF slot (either before powering on, or afterwards and choose **`SD: Mount MicroSD Card`** in **`Ctrl+P`**).
 2. On mount, LuaWriterDeck automatically creates `/sdcard/projects/` and `/sdcard/.backups/` and mirrors your existing LittleFS manuscripts onto the card.
+
+---
+
+## List of Core Features
+
+- **Instant Boot-to-Cursor Resume:** On a fresh install, boots into the **Folders** browser so you can open a sample or create a new folder (`Ctrl+N`). Once a file has been opened, subsequent boots automatically reopen your last folder, file, cursor byte offset, scroll position, font, screen orientation, and Dark/Light theme from `/lfs/.state/session.cfg`.
+- **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts (such as the included 447 KB `Frankenstein.txt`) in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
+- **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
+- **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
+- **MicroSD Mirroring & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror to `/sdcard/projects/` and RTC-timestamped backups save to `/sdcard/.backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions).
+- **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). On exit or host eject, new or modified `.txt`/`.md` files reconcile back into `/lfs/projects/` (host deletions are ignored for safety).
+- **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
+- **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)**, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `Ctrl+P`.
+- **Interactive Lua REPL:** Built-in Lua 5.4 shell launched from **`Ctrl+P`**, rendered in crisp `mono-16b`, with filesystem helpers (`ls`, `cd`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `df`), `.lua` script execution (`run` / `dofile`), command history, and scrollback.
+- **Software Key Repeat:** Holding `Backspace`, `Delete`, arrow keys, or `PageUp`/`PageDown` repeats automatically (400 ms initial delay, 75 ms repeat interval) even on BLE keyboards that only transmit key-down/key-up transitions.
+
