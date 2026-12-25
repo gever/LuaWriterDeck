@@ -21,7 +21,7 @@
 
 ## Hardware Buttons
 
-The Waveshare ESP32-S3-RLCD-4.2 has two onboard tactile buttons (`KEY` and `BOOT`). Short presses trigger on release (after a 30 ms debounce); long presses trigger after holding for **700 ms**.
+The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right: `KEY` and 'POWER' and `BOOT`). Short presses trigger on release (after a 30 ms debounce); long presses trigger after holding for **700 ms**.
 
 | Button | GPIO | Short Press | Long Press (≥ 700 ms) |
 | :--- | :--- | :--- | :--- |
