@@ -4,7 +4,7 @@
 --   Ctrl+Z / Y   : Undo / Redo
 --   Ctrl+F / F3  : Find / Find Next (Shift+F3 Prev)
 --   Ctrl+G       : Goto line # or percentage (e.g. 420 or 50%)
---   Ctrl+O       : Project & File Browser (^N=New ^R/F2=Rename)
+--   Ctrl+Q       : Project & File Browser (^N=New ^R/F2=Rename)
 --   Ctrl+P       : Settings (Font, Rotation, BLE, SD, USB-C Drive, Storage)
 --   Ctrl+U       : Toggle USB-C Drive Mode (also KEY+BOOT button chord)
 --   KEY short    : Cycle built-in fonts
@@ -1239,8 +1239,6 @@ local function draw_status_bars(total_lines, cur_line)
     local w = display.width()
     local h = display.height()
     local _, pct = sys.battery()
-    local dt = rtc.iso()
-    local hhmm = dt:sub(12, 16)
     local ble_st = ble.status()
 
     display.set_font("mono-16")
@@ -1252,14 +1250,19 @@ local function draw_status_bars(total_lines, cur_line)
     end
     local dirty_mark = (state.doc and state.doc:dirty()) and "*" or ""
     local wc = state.doc and state.doc:word_count() or 0
-    local right_hdr = (state.mode == "repl" or not state.doc)
-        and string.format("%s %d%%", hhmm, pct)
-        or string.format("%dw %s %d%%", wc, hhmm, pct)
+    local in_editor = state.doc ~= nil and state.project ~= nil and state.file ~= nil and (
+        state.mode == "edit" or state.mode == "find" or state.mode == "goto" or
+        (state.mode == "menu" and (state.menu_return_mode == "edit" or
+         state.menu_return_mode == "find" or state.menu_return_mode == "goto"))
+    )
+    local right_hdr = in_editor
+        and string.format("%dw %d%%", wc, pct)
+        or string.format("%d%%", pct)
     local rw = display.measure(right_hdr)
 
     local left_src = (state.mode == "repl")
         and ("REPL:" .. state.repl.cwd)
-        or ((state.project and state.file) and (state.project .. "/" .. state.file .. dirty_mark) or ("LuaWriterDeck " .. APP_VERSION))
+        or (in_editor and (state.project .. "/" .. state.file .. dirty_mark) or ("LuaWriterDeck " .. APP_VERSION))
     local left_hdr = truncate_to_width(left_src, w - rw - 18)
     display.text(PAD_X, 3, left_hdr, false)
     display.text(w - rw - PAD_X, 3, right_hdr, false)
@@ -1589,7 +1592,7 @@ local function handle_edit_key(ev)
             state.goto_query = ""
             state.mode = "goto"
             return true
-        elseif k == "o" then
+        elseif k == "q" then
             open_browser()
             return true
         elseif k == "u" then
@@ -2207,7 +2210,7 @@ local function dispatch_key(ev)
     return false
 end
 
-local last_clock_draw = sys.uptime_ms()
+local last_status_draw = sys.uptime_ms()
 local held_key = nil
 local held_next_ms = 0
 
@@ -2319,9 +2322,9 @@ while true do
         end
     end
 
-    if dirty_ui or (now - last_clock_draw >= 15000) then
+    if dirty_ui or (now - last_status_draw >= 15000) then
         draw_editor()
-        last_clock_draw = sys.uptime_ms()
+        last_status_draw = sys.uptime_ms()
     end
 
     if repeated and held_key ~= nil then

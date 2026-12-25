@@ -21,8 +21,8 @@ The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right
 ## Screen Layout & Status Indicators
 
 ### Top Header Bar (Black Bar, White Text)
-- **Left:** `<folder>/<file>` (followed by `*` when there are unsaved edits), or `LuaWriterDeck 0.6` before a file is opened.
-- **Right:** `<words>w <HH:MM> <battery>%` (live document word count, PCF85063 RTC time, and 18650 battery percentage; word count is omitted before a file is opened).
+- **Left:** `<folder>/<file>` (followed by `*` when there are unsaved edits), or `LuaWriterDeck 0.6` outside the editor (for example in the Folders browser).
+- **Right:** `<words>w <battery>%` (live document word count and 18650 battery percentage; word count is omitted outside the editor).
 - In **Dark Mode**, the top header stays black with white text and a 1 px white bottom rule separating it from the body.
 
 ### Bottom Footer Bar
@@ -61,7 +61,7 @@ The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right
 | **`F3`** | Find next match (repeats last query, wrapping around the document) |
 | **`Shift+F3`** | Find previous match (wrapping around the document) |
 | **`Ctrl+G`** | Open the **Goto** prompt (jump to visual line number or percentage) |
-| **`Ctrl+O`** | Open the **Folder & File Browser** |
+| **`Ctrl+Q`** | Exit editor to the **Folder & File Browser** |
 | **`Ctrl+P`** | Toggle **Settings & Fonts** / status view *(available in all modes)* |
 | **`Ctrl+U`** | Enter / exit **USB-C Drive Mode** (MicroSD mass storage) |
 | **`Enter`** / **`KP_Enter`** | Insert newline |
@@ -107,7 +107,7 @@ Jump directly to a visual line or percentage offset in long manuscripts.
 
 ---
 
-### Folder & File Browser (`Ctrl+O`)
+### Folder & File Browser (`Ctrl+Q`)
 Folders are stored under `/lfs/projects/<folder>/<file>`.
 
 | Key | Action |
@@ -159,7 +159,7 @@ Saves any unsaved editor edits and opens an interactive Lua 5.4 shell rendered i
 - **Filesystem Operations:** `mkdir <dir>`, `touch <file>`, `cp <src> <dst>`, `mv <src> <dst>`, `rm [-r] <path>` *(works across `/lfs` and `/sdcard` when mounted; `/lfs/.state`, `/lfs/projects/_lua`, and mount roots are protected from removal)*
 - **Running & Editing Scripts:** `run <file.lua>` (or `dofile("<file.lua>")` / `loadfile(...)`) resolves relative paths against `cwd` (falling back to `/lfs/projects/_lua/`) and prints return values or stack traces; **`edit <file.lua>`** opens the script (creating it in `/lfs/projects/_lua/` if needed) in the full text editor (`Ctrl+P` → **Lua REPL** saves and returns to the REPL)
 - **Custom `CMD_` Commands:** Any `/lfs/projects/_lua/CMD_<name>.lua` file is automatically discovered when the REPL starts and can be invoked directly as `<name> [args...]` (arguments arrive via `...`). Includes built-in **`CMD_type.lua`** (`type <file> [delay_ms] [max_bytes]`), which prints a file character-by-character with a typewriter delay while leaving Lua's `type(x)` function intact.
-- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+O` Folders view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and mirrors/reconciles `.lua` scripts with `/sdcard/projects/_lua` in USB-C Drive Mode
+- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+Q` Folders view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and mirrors/reconciles `.lua` scripts with `/sdcard/projects/_lua` in USB-C Drive Mode
 - **Exit:** Type **`exit`** (or `exit()`, `quit`, `Ctrl+D` on an empty line) to return to the editor
 
 #### REPL Keys
