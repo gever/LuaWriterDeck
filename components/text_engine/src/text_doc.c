@@ -563,7 +563,7 @@ static size_t map_codepoint_ascii(uint32_t cp, char *out, size_t w)
     }
 
     if (cp >= 0x00C0 && cp <= 0x00FF) {
-        static const char latin1_map[64] =
+        static const char latin1_map[] =
             "AAAAAAACEEEEIIII"
             "DNOOOOOxOUUUUYPs"
             "aaaaaaaceeeeiiii"

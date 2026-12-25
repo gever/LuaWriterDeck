@@ -28,9 +28,15 @@ for offset, path in sorted(data.get("flash_files", {}).items(), key=lambda kv: i
 ' "${BUILD_DIR}/flasher_args.json"
 )
 
+# esptool v5+ renamed `merge_bin` to `merge-bin`; support both v4 (IDF 5.x) and v5 (IDF 6.x).
+MERGE_CMD="merge_bin"
+if python3 -m esptool merge-bin --help >/dev/null 2>&1; then
+    MERGE_CMD="merge-bin"
+fi
+
 (
     cd "${BUILD_DIR}"
-    python3 -m esptool --chip esp32s3 merge_bin \
+    python3 -m esptool --chip esp32s3 "${MERGE_CMD}" \
         -o "${MERGED_BIN}" \
         "${FLASH_ARGS[@]}"
 )
