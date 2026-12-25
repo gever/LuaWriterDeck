@@ -675,6 +675,9 @@ esp_err_t storage_write_manifest(const char *projects_root, const char *manifest
             if (!storage_is_dir(proj_dir)) {
                 continue;
             }
+            if (strcmp(pent->d_name, "_lua") != 0) {
+                fprintf(out, "%s/\t0\t00000000\n", pent->d_name);
+            }
             DIR *fdir = opendir(proj_dir);
             if (fdir == NULL) {
                 continue;
@@ -770,12 +773,14 @@ esp_err_t storage_reconcile_trees(const char *sd_projects_root,
                                   const char *lfs_projects_root,
                                   const char *manifest_path,
                                   const char *active_rel_path,
-                                  size_t *out_updated, size_t *out_added,
-                                  bool *out_active_changed)
+                                  size_t *out_updated, size_t *out_added, size_t *out_deleted,
+                                  bool *out_active_changed, bool *out_active_deleted)
 {
     if (out_updated) *out_updated = 0;
     if (out_added) *out_added = 0;
+    if (out_deleted) *out_deleted = 0;
     if (out_active_changed) *out_active_changed = false;
+    if (out_active_deleted) *out_active_deleted = false;
 
     if (sd_projects_root == NULL || lfs_projects_root == NULL || manifest_path == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -792,7 +797,9 @@ esp_err_t storage_reconcile_trees(const char *sd_projects_root,
 
     size_t updated = 0;
     size_t added = 0;
+    size_t deleted = 0;
     bool active_changed = false;
+    bool active_deleted = false;
 
     struct dirent *pent;
     while ((pent = readdir(pdir)) != NULL) {
@@ -803,6 +810,14 @@ esp_err_t storage_reconcile_trees(const char *sd_projects_root,
         snprintf(sd_proj, sizeof(sd_proj), "%s/%s", sd_projects_root, pent->d_name);
         if (!storage_is_dir(sd_proj)) {
             continue;
+        }
+
+        if (strcmp(pent->d_name, "_lua") != 0) {
+            char lfs_proj_dir[512];
+            snprintf(lfs_proj_dir, sizeof(lfs_proj_dir), "%.240s/%.255s", lfs_projects_root, pent->d_name);
+            if (!storage_is_dir(lfs_proj_dir)) {
+                storage_mkdir_p(lfs_proj_dir);
+            }
         }
 
         DIR *fdir = opendir(sd_proj);
@@ -858,14 +873,95 @@ esp_err_t storage_reconcile_trees(const char *sd_projects_root,
         closedir(fdir);
     }
     closedir(pdir);
+
+    /* Pass 2a: Propagate host file deletions recorded in pre-USB manifest */
+    for (size_t i = 0; i < man_count; i++) {
+        const char *rel = man[i].rel_path;
+        size_t rlen = strlen(rel);
+        if (rlen == 0 || rel[rlen - 1] == '/') {
+            continue;
+        }
+        const char *slash = strchr(rel, '/');
+        if (slash == NULL || slash == rel || slash[1] == '\0') {
+            continue;
+        }
+        char proj[256];
+        size_t plen = (size_t)(slash - rel);
+        if (plen >= sizeof(proj)) {
+            continue;
+        }
+        memcpy(proj, rel, plen);
+        proj[plen] = '\0';
+        if (!is_valid_project_dir(proj) || !should_reconcile_file(proj, slash + 1)) {
+            continue;
+        }
+
+        char sd_file[768], lfs_file[768];
+        snprintf(sd_file, sizeof(sd_file), "%.300s/%.255s", sd_projects_root, rel);
+        snprintf(lfs_file, sizeof(lfs_file), "%.300s/%.255s", lfs_projects_root, rel);
+
+        if (!storage_exists(sd_file) && storage_exists(lfs_file) && !storage_is_dir(lfs_file)) {
+            if (storage_remove(lfs_file) == ESP_OK) {
+                deleted++;
+                if (active_rel_path != NULL && strcmp(active_rel_path, rel) == 0) {
+                    active_deleted = true;
+                    active_changed = false;
+                }
+            }
+        }
+    }
+
+    /* Pass 2b: Propagate host folder deletions recorded in pre-USB manifest */
+    for (size_t i = 0; i < man_count; i++) {
+        const char *rel = man[i].rel_path;
+        size_t rlen = strlen(rel);
+        if (rlen < 2 || rel[rlen - 1] != '/') {
+            continue;
+        }
+        char proj[256];
+        if (rlen - 1 >= sizeof(proj)) {
+            continue;
+        }
+        memcpy(proj, rel, rlen - 1);
+        proj[rlen - 1] = '\0';
+        if (!is_valid_project_dir(proj) || strcmp(proj, "_lua") == 0) {
+            continue;
+        }
+
+        char sd_proj[512], lfs_proj[512];
+        snprintf(sd_proj, sizeof(sd_proj), "%.240s/%.255s", sd_projects_root, proj);
+        snprintf(lfs_proj, sizeof(lfs_proj), "%.240s/%.255s", lfs_projects_root, proj);
+
+        if (!storage_is_dir(sd_proj) && storage_is_dir(lfs_proj)) {
+            bool had_manifest_files = false;
+            for (size_t j = 0; j < man_count; j++) {
+                if (j != i && strncmp(man[j].rel_path, rel, rlen) == 0) {
+                    had_manifest_files = true;
+                    break;
+                }
+            }
+            if (storage_remove_recursive(lfs_proj) == ESP_OK) {
+                if (!had_manifest_files) {
+                    deleted++;
+                }
+                if (active_rel_path != NULL && strncmp(active_rel_path, rel, rlen) == 0) {
+                    active_deleted = true;
+                    active_changed = false;
+                }
+            }
+        }
+    }
+
     free(man);
 
     if (out_updated) *out_updated = updated;
     if (out_added) *out_added = added;
+    if (out_deleted) *out_deleted = deleted;
     if (out_active_changed) *out_active_changed = active_changed;
+    if (out_active_deleted) *out_active_deleted = active_deleted;
 
-    ESP_LOGI(TAG, "USB reconciliation complete: %u updated, %u added (deletions ignored)",
-             (unsigned)updated, (unsigned)added);
+    ESP_LOGI(TAG, "USB reconciliation complete: %u updated, %u added, %u deleted",
+             (unsigned)updated, (unsigned)added, (unsigned)deleted);
     return ESP_OK;
 }
 
@@ -910,12 +1006,14 @@ esp_err_t storage_usb_msc_enter(void)
 }
 
 esp_err_t storage_usb_msc_exit(const char *active_rel_path,
-                               size_t *out_updated, size_t *out_added,
-                               bool *out_active_changed)
+                               size_t *out_updated, size_t *out_added, size_t *out_deleted,
+                               bool *out_active_changed, bool *out_active_deleted)
 {
     if (out_updated) *out_updated = 0;
     if (out_added) *out_added = 0;
+    if (out_deleted) *out_deleted = 0;
     if (out_active_changed) *out_active_changed = false;
+    if (out_active_deleted) *out_active_deleted = false;
 
     if (!s_usb_msc_active) {
         return ESP_OK;
@@ -944,7 +1042,8 @@ esp_err_t storage_usb_msc_exit(const char *active_rel_path,
     if (s_sd_mounted_app) {
         storage_reconcile_trees(STORAGE_SD_PROJECTS, STORAGE_PROJECTS,
                                 SD_MANIFEST_PATH, active_rel_path,
-                                out_updated, out_added, out_active_changed);
+                                out_updated, out_added, out_deleted,
+                                out_active_changed, out_active_deleted);
         storage_mkdir_p(STORAGE_SD_BACKUPS);
     }
 
