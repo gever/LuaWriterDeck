@@ -4,7 +4,6 @@ idf_component_register(
         "src/storage_sd.c"
     INCLUDE_DIRS "include"
     EMBED_FILES
-        "../../test/Frankenstein.txt"
         "../../main/CMD_type.lua"
     REQUIRES
         joltwallet__littlefs

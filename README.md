@@ -38,7 +38,7 @@ A standard `idf.py flash` only updates the bootloader, partition table, and app 
   idf.py -p /dev/ttyACM0 erase-flash
   idf.py -p /dev/ttyACM0 build flash monitor
   ```
-  On first boot after `erase-flash`, `storage_fs_init()` automatically formats the erased `storage` partition and seeds `MyNovel/chapter1.txt` and `Frankenstein/Frankenstein.txt` (and `boot.lua` creates `_lua/CMD_type.lua`).
+  On first boot after `erase-flash`, `storage_fs_init()` automatically formats the erased `storage` partition and seeds `MyNovel/chapter1.txt` (and `boot.lua` creates `_lua/CMD_type.lua`).
 
 - **Wipe LittleFS only (preserve BLE keyboard pairings in `nvs`):**
   ```bash

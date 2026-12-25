@@ -31,7 +31,7 @@ Looking at the screen in default landscape orientation, the three buttons along 
 1. On a fresh install you start on the **Folders** screen (`Folders`). From an open file, press **`Ctrl+O`** and then **`Backspace`** (or select `.. (All Folders)` and press **`Enter`**) to reach the Folders list.
 2. Press **`Ctrl+N`**, type a folder name, and press **`Enter`** to create and open the folder.
 3. Press **`Ctrl+N`** again, enter a filename (`.txt` is added if omitted), and press **`Enter`** to start writing.
-   - *(Or highlight `Frankenstein` / `MyNovel` and press **`Enter`** to open a preloaded sample.)*
+   - *(Or highlight `MyNovel` and press **`Enter`** to open the starter folder.)*
 
 ## 5. Open Preferences & Set Font
 

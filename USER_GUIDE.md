@@ -204,7 +204,6 @@ LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press
 
 On first boot, LittleFS is mounted at `/lfs` (starting at the **Folders** browser) and seeded with:
 - `/lfs/projects/MyNovel/chapter1.txt` — Starter document.
-- `/lfs/projects/Frankenstein/Frankenstein.txt` — 447 KB plain-text test novel (Project Gutenberg #84).
 - `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` (hidden from Folders view, visible in Lua REPL, synced with `/sdcard/projects/_lua/`).
 - `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`, `dark_mode`).
 - `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
@@ -259,7 +258,7 @@ LuaWriterDeck mounts the MicroSD card read/write at `/sdcard` without auto-forma
 ## List of Core Features
 
 - **Instant Boot-to-Cursor Resume:** On a fresh install, boots into the **Folders** browser so you can open a sample or create a new folder (`Ctrl+N`). Once a file has been opened, subsequent boots automatically reopen your last folder, file, cursor byte offset, scroll position, font, screen orientation, and Dark/Light theme from `/lfs/.state/session.cfg`.
-- **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts (such as the included 447 KB `Frankenstein.txt`) in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
+- **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
 - **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
 - **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
 - **MicroSD Mirroring & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror to `/sdcard/projects/` and RTC-timestamped backups save to `/sdcard/.backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions).

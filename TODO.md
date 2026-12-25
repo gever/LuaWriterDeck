@@ -73,3 +73,5 @@
   - Implemented interactive on-device Lua REPL (`mono-16b`) launched from `Ctrl+P` preferences/settings, supporting common filesystem operations (`ls`, `cd`, `pwd`, `cat`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `df`), running `.lua` scripts (`run`/`dofile`/`loadfile`), command history, scrollback, multi-line input, and `exit` to return to the editor.
 - [ ] **Lua REPL Hardware QA:**
   - Verify Lua REPL launch from `Ctrl+P`, expression/multi-line evaluation, filesystem commands across `/lfs` and `/sdcard`, executing a `.lua` file, Dark/Light & landscape/portrait rendering, and `exit` back to the editor on-device.
+- [ ] **UART / Serial Console Keyboard Input Evaluation:**
+  - Evaluate whether there is a real need for USB Serial/JTAG or UART keyboard input support (e.g., for testing via `idf.py monitor` without local echo).

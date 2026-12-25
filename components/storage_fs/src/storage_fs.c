@@ -15,8 +15,6 @@
 static const char *TAG = "storage_fs";
 static bool s_mounted = false;
 
-extern const uint8_t frankenstein_txt_start[] asm("_binary_Frankenstein_txt_start");
-extern const uint8_t frankenstein_txt_end[]   asm("_binary_Frankenstein_txt_end");
 extern const uint8_t cmd_type_lua_start[]     asm("_binary_CMD_type_lua_start");
 extern const uint8_t cmd_type_lua_end[]       asm("_binary_CMD_type_lua_end");
 
@@ -54,25 +52,6 @@ esp_err_t storage_fs_init(void)
             "Chapter 1\n\n";
         storage_write_atomic(STORAGE_PROJECTS "/MyNovel/chapter1.txt", starter, sizeof(starter) - 1);
         ESP_LOGI(TAG, "Created starter project at %s/MyNovel/chapter1.txt", STORAGE_PROJECTS);
-    }
-
-    const char *frank_path = STORAGE_PROJECTS "/Frankenstein/Frankenstein.txt";
-    bool seed_frank = !storage_exists(STORAGE_PROJECTS "/Frankenstein");
-    if (!seed_frank) {
-        struct stat fst = {0};
-        if (stat(frank_path, &fst) == 0 && fst.st_size == 447459) {
-            seed_frank = true; /* Upgrade earlier browser-saved copy to clean pg84.txt */
-        }
-    }
-    if (seed_frank) {
-        size_t f_len = (size_t)(frankenstein_txt_end - frankenstein_txt_start);
-        storage_mkdir_p(STORAGE_PROJECTS "/Frankenstein");
-        ESP_LOGI(TAG, "Seeding sample project 'Frankenstein' (%u bytes)...", (unsigned)f_len);
-        if (storage_write_atomic(frank_path, frankenstein_txt_start, f_len) == ESP_OK) {
-            ESP_LOGI(TAG, "Seeded %s", frank_path);
-        } else {
-            ESP_LOGW(TAG, "Failed to seed Frankenstein.txt");
-        }
     }
 
     const char *cmd_type_path = STORAGE_PROJECTS "/_lua/CMD_type.lua";
