@@ -16,7 +16,7 @@ Looking at the screen in default landscape orientation, the three buttons along 
 
 - Short-press **`PWR`** (middle button on the top edge), or connect a **USB-C** cable.
   - *First time or after inserting an 18650 battery, plug in USB-C briefly if `PWR` alone does not wake the board.*
-- LuaWriterDeck boots straight to your last open project, file, and cursor position.
+- On a fresh install, LuaWriterDeck starts on the **Folders** list. Once you open a file, future boots resume straight to your last folder, file, and cursor position.
 
 ## 3. Pair a Bluetooth Keyboard
 
@@ -26,12 +26,12 @@ Looking at the screen in default landscape orientation, the three buttons along 
    - If the footer shows **`PIN: 123456`**, type that 6-digit code on the keyboard and press **`Enter`**.
 4. Paired keyboards are saved and reconnect automatically on reboot or wake.
 
-## 4. Open a New Project
+## 4. Open a New Folder / Project
 
-1. Press **`Ctrl+O`** to open the Project & File Browser.
-2. Press **`Backspace`** (or select `.. (All Projects)` and press **`Enter`**) to go to the Projects list.
-3. Press **`Ctrl+N`**, type a project name, and press **`Enter`** to create and open the project.
-4. Press **`Ctrl+N`** again, enter a filename (`.txt` is added if omitted), and press **`Enter`** to start writing.
+1. On a fresh install you start on the **Folders** screen (`Folders`). From an open file, press **`Ctrl+O`** and then **`Backspace`** (or select `.. (All Folders)` and press **`Enter`**) to reach the Folders list.
+2. Press **`Ctrl+N`**, type a folder name, and press **`Enter`** to create and open the folder.
+3. Press **`Ctrl+N`** again, enter a filename (`.txt` is added if omitted), and press **`Enter`** to start writing.
+   - *(Or highlight `Frankenstein` / `MyNovel` and press **`Enter`** to open a preloaded sample.)*
 
 ## 5. Open Preferences & Set Font
 

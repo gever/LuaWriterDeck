@@ -15,6 +15,51 @@ A Lua-based distraction-free writerdeck built for the **Waveshare ESP32-S3-RLCD-
 - **Connectivity:** 2.4 GHz Wi-Fi and Bluetooth 5.0 (LE)
 - **Timekeeping & Power:** Onboard PCF85063 RTC (with coin-cell backup header), 18650 Li-ion battery holder with charge/discharge & ADC voltage monitoring, programmable `KEY` and `BOOT` buttons
 
+> See [QUICK_START.md](QUICK_START.md) for basic device operation and [USER_GUIDE.md](USER_GUIDE.md) for full shortcuts and features.
+
+---
+
+## Build, Flash & Fresh Install
+
+### Standard Build & Flash (ESP-IDF)
+Connect the board via USB-C and build/flash with ESP-IDF:
+
+```bash
+idf.py -p /dev/ttyACM0 build flash monitor
+```
+
+*(If automatic bootloader entry fails, hold **`BOOT`**, plug in or power-cycle USB-C, then release **`BOOT`**.)*
+
+### Fresh Install (Wiping Previous Test Data)
+A standard `idf.py flash` only updates the bootloader, partition table, and app (`ota_0`), leaving **`nvs`** (paired BLE keyboards) and **`storage`** (LittleFS at `0x620000` in [partitions.csv](partitions.csv), holding `/lfs/projects/`, `/lfs/.state/session.cfg`, and `/lfs/.state/journal.wal`) intact.
+
+- **Full factory wipe (flash + BLE bonds + LittleFS):**
+  ```bash
+  idf.py -p /dev/ttyACM0 erase-flash
+  idf.py -p /dev/ttyACM0 build flash monitor
+  ```
+  On first boot after `erase-flash`, `storage_fs_init()` automatically formats the erased `storage` partition and seeds `MyNovel/chapter1.txt` and `Frankenstein/Frankenstein.txt` (and `boot.lua` creates `_lua/CMD_type.lua`).
+
+- **Wipe LittleFS only (preserve BLE keyboard pairings in `nvs`):**
+  ```bash
+  python3 -m esptool --chip esp32s3 -p /dev/ttyACM0 erase-region 0x620000 0x9E0000
+  ```
+  *(Use `erase_region` if using esptool v4.)*
+
+- **MicroSD card (if inserted):** Flashing only affects internal SPI flash. To reset the card as well, delete `/sdcard/projects/` and `/sdcard/.backups/` or reformat the card as MBR FAT32 (see [USER_GUIDE.md](USER_GUIDE.md)).
+
+### Web-Serial Installer (`web-flash/`)
+1. Build and package the merged `0x0`-aligned binary (`web-flash/firmware/lua_writer_deck_merged.bin`):
+   ```bash
+   idf.py build
+   ./scripts/package_web_flash.sh
+   ```
+2. Serve `web-flash/` over `http://localhost` or HTTPS and open it in Chrome or Edge:
+   ```bash
+   python3 -m http.server -d web-flash 8000
+   ```
+3. Visit `http://localhost:8000`, click install, and select the **Erase device** option when prompted (`"new_install_prompt_erase": true` in [web-flash/manifest.json](web-flash/manifest.json)).
+
 ---
 
 ## Architecture Decisions

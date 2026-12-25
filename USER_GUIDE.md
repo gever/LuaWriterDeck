@@ -6,7 +6,7 @@
 
 ## Core Features
 
-- **Instant Boot-to-Cursor Resume:** Automatically reopens your last project, file, cursor byte offset, scroll position, font, screen orientation, and Dark/Light theme from `/lfs/.state/session.cfg`.
+- **Instant Boot-to-Cursor Resume:** On a fresh install, boots into the **Folders** browser so you can open a sample or create a new folder (`Ctrl+N`). Once a file has been opened, subsequent boots automatically reopen your last folder, file, cursor byte offset, scroll position, font, screen orientation, and Dark/Light theme from `/lfs/.state/session.cfg`.
 - **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts (such as the included 447 KB `Frankenstein.txt`) in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
 - **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
 - **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
@@ -36,8 +36,8 @@ The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right
 ## Screen Layout & Status Indicators
 
 ### Top Header Bar (Black Bar, White Text)
-- **Left:** `<project>/<file>` (followed by `*` when there are unsaved edits).
-- **Right:** `<words>w <HH:MM> <battery>%` (live document word count, PCF85063 RTC time, and 18650 battery percentage).
+- **Left:** `<folder>/<file>` (followed by `*` when there are unsaved edits), or `LuaWriterDeck 0.6` before a file is opened.
+- **Right:** `<words>w <HH:MM> <battery>%` (live document word count, PCF85063 RTC time, and 18650 battery percentage; word count is omitted before a file is opened).
 - In **Dark Mode**, the top header stays black with white text and a 1 px white bottom rule separating it from the body.
 
 ### Bottom Footer Bar
@@ -76,7 +76,7 @@ The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right
 | **`F3`** | Find next match (repeats last query, wrapping around the document) |
 | **`Shift+F3`** | Find previous match (wrapping around the document) |
 | **`Ctrl+G`** | Open the **Goto** prompt (jump to visual line number or percentage) |
-| **`Ctrl+O`** | Open the **Project & File Browser** |
+| **`Ctrl+O`** | Open the **Folder & File Browser** |
 | **`Ctrl+P`** | Toggle **Settings & Fonts** / status view *(available in all modes)* |
 | **`Ctrl+U`** | Enter / exit **USB-C Drive Mode** (MicroSD mass storage) |
 | **`Enter`** / **`KP_Enter`** | Insert newline |
@@ -122,17 +122,17 @@ Jump directly to a visual line or percentage offset in long manuscripts.
 
 ---
 
-### Project & File Browser (`Ctrl+O`)
-Projects are stored as folders under `/lfs/projects/<project>/<file>`.
+### Folder & File Browser (`Ctrl+O`)
+Folders are stored under `/lfs/projects/<folder>/<file>`.
 
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Open selected project folder, open selected file, or go up (`..`) |
-| **`Backspace`** | Go up from file list to All Projects list |
-| **`Ctrl+N`** | Create a new project (at project level) or new file (inside a project) |
-| **`F2`** or **`Ctrl+R`** | Rename selected project or file |
-| **`Delete`** or **`Ctrl+D`** | Delete selected project (recursive) or file (prompts for `y`/`n` confirmation) |
+| **`Enter`** / **`KP_Enter`** | Open selected folder, open selected file, or go up (`..`) |
+| **`Backspace`** | Go up from file list to All Folders list |
+| **`Ctrl+N`** | Create a new folder (at Folders level) or new file (inside a folder) |
+| **`F2`** or **`Ctrl+R`** | Rename selected folder or file |
+| **`Delete`** or **`Ctrl+D`** | Delete selected folder (recursive) or file (prompts for `y`/`n` confirmation) |
 | **`Esc`** | Close browser and return to editor |
 
 #### Creating or Renaming (`Ctrl+N` / `F2` / `Ctrl+R`)
@@ -142,13 +142,13 @@ Projects are stored as folders under `/lfs/projects/<project>/<file>`.
 
 #### Deleting (`Delete` / `Ctrl+D`)
 - The footer prompts `Delete '<name>'? (y/n)`.
-- Press **`y`** to permanently delete (if the currently open file or project is deleted, the editor falls back to another project/file automatically).
+- Press **`y`** to permanently delete (if the currently open file or folder is deleted, the editor falls back to another file automatically).
 - Press **`n`** or **`Esc`** to cancel.
 
 ---
 
 ### Settings & Fonts Menu (`Ctrl+P`)
-Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Project & File Browser, prompts, or USB-C Drive Mode) to toggle the Settings & Status menu.
+Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Folder & File Browser, prompts, or USB-C Drive Mode) to toggle the Settings & Status menu.
 
 | Key | Action |
 | :--- | :--- |
@@ -178,7 +178,7 @@ Saves any unsaved editor edits and opens an interactive Lua 5.4 shell rendered i
 - **Filesystem Operations:** `mkdir <dir>`, `touch <file>`, `cp <src> <dst>`, `mv <src> <dst>`, `rm [-r] <path>` *(works across `/lfs` and `/sdcard` when mounted; `/lfs/.state`, `/lfs/projects/_lua`, and mount roots are protected from removal)*
 - **Running & Editing Scripts:** `run <file.lua>` (or `dofile("<file.lua>")` / `loadfile(...)`) resolves relative paths against `cwd` (falling back to `/lfs/projects/_lua/`) and prints return values or stack traces; **`edit <file.lua>`** opens the script (creating it in `/lfs/projects/_lua/` if needed) in the full text editor (`Ctrl+P` → **Lua REPL** saves and returns to the REPL)
 - **Custom `CMD_` Commands:** Any `/lfs/projects/_lua/CMD_<name>.lua` file is automatically discovered when the REPL starts and can be invoked directly as `<name> [args...]` (arguments arrive via `...`). Includes built-in **`CMD_type.lua`** (`type <file> [delay_ms] [max_bytes]`), which prints a file character-by-character with a typewriter delay while leaving Lua's `type(x)` function intact.
-- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+O` Project view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and mirrors/reconciles `.lua` scripts with `/sdcard/projects/_lua` in USB-C Drive Mode
+- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+O` Folders view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and mirrors/reconciles `.lua` scripts with `/sdcard/projects/_lua` in USB-C Drive Mode
 - **Exit:** Type **`exit`** (or `exit()`, `quit`, `Ctrl+D` on an empty line) to return to the editor
 
 #### REPL Keys
@@ -217,10 +217,10 @@ LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press
 
 ## Preloaded Files & Storage Layout
 
-On first boot, LittleFS is mounted at `/lfs` and seeded with:
+On first boot, LittleFS is mounted at `/lfs` (starting at the **Folders** browser) and seeded with:
 - `/lfs/projects/MyNovel/chapter1.txt` — Starter document.
 - `/lfs/projects/Frankenstein/Frankenstein.txt` — 447 KB plain-text test novel (Project Gutenberg #84).
-- `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` (hidden from Project view, visible in Lua REPL, synced with `/sdcard/projects/_lua/`).
+- `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` (hidden from Folders view, visible in Lua REPL, synced with `/sdcard/projects/_lua/`).
 - `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`, `dark_mode`).
 - `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
 - `/lfs/.state/sd_manifest.txt` — Pre-USB manifest used for MicroSD reconciliation.

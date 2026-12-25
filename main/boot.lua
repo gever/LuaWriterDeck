@@ -11,6 +11,7 @@
 --   KEY long     : Toggle landscape (400x300) / portrait (300x400)
 --   BOOT short   : Scan & pair BLE HID keyboard
 
+local APP_VERSION   = "0.6"
 local PROJECTS_ROOT = "/lfs/projects"
 local LUA_DIR       = PROJECTS_ROOT .. "/_lua"
 local SESSION_PATH  = "/lfs/.state/session.cfg"
@@ -25,9 +26,9 @@ local PAD_Y    = 4
 
 local fonts = display.list_fonts()
 local state = {
-    project = "MyNovel",
-    file = "chapter1.txt",
-    path = PROJECTS_ROOT .. "/MyNovel/chapter1.txt",
+    project = nil,
+    file = nil,
+    path = nil,
     cursor = 0,
     top_line = 1,
     goal_px = nil,
@@ -53,8 +54,8 @@ local state = {
     match_len = 0,
 
     -- Browser state
-    browser_level = "files", -- "projects" | "files"
-    browser_project = "MyNovel",
+    browser_level = "projects", -- "projects" | "files"
+    browser_project = nil,
     browser_items = {},
     browser_idx = 1,
     browser_top = 1,
@@ -110,8 +111,8 @@ end
 
 local function save_session()
     local lines = {
-        "project=" .. (state.project or "MyNovel"),
-        "file=" .. (state.file or "chapter1.txt"),
+        "project=" .. (state.project or ""),
+        "file=" .. (state.file or ""),
         "cursor=" .. tostring(math.floor(state.cursor or 0)),
         "top_line=" .. tostring(math.floor(state.top_line or 1)),
         "font=" .. (state.font_id or "mono-20b"),
@@ -272,13 +273,20 @@ end
 local function exit_usb_drive_mode()
     if not usb.msc_active() and state.mode ~= "usb_msc" then return false end
     local was_menu = (state.mode == "menu")
-    local rel = state.project .. "/" .. state.file
+    local rel = (state.project and state.file) and (state.project .. "/" .. state.file) or nil
     local ok, upd, add, active_chg = usb.msc_exit(rel)
     if not was_menu or state.menu_return_mode == "usb_msc" then
-        state.mode = "edit"
+        if state.doc then
+            state.mode = "edit"
+        else
+            state.browser_level = "projects"
+            state.browser_project = nil
+            state.browser_idx = 1
+            state.mode = "browser"
+        end
     end
-    state.menu_return_mode = "edit"
-    if active_chg then
+    state.menu_return_mode = state.doc and "edit" or "browser"
+    if active_chg and state.project and state.file then
         state.doc = nil
         open_document(state.project, state.file, state.cursor, state.top_line)
     end
@@ -387,9 +395,9 @@ local function repl_scan_cmds()
 end
 
 local function exit_repl()
-    local target = state.repl.return_mode or "edit"
-    if target == "repl" or target == "menu" or target == "usb_msc" then
-        target = "edit"
+    local target = state.repl.return_mode or (state.doc and "edit" or "browser")
+    if target == "repl" or target == "menu" or target == "usb_msc" or (target == "edit" and not state.doc) then
+        target = state.doc and "edit" or "browser"
     end
     state.repl.multi = nil
     state.mode = target
@@ -906,7 +914,7 @@ local function enter_repl()
     local prev = (state.mode == "menu") and (state.menu_return_mode or "edit") or state.mode
     if prev ~= "repl" then
         if prev == "usb_msc" or prev == "menu" then
-            prev = "edit"
+            prev = state.doc and "edit" or "browser"
         end
         r.return_mode = prev
     end
@@ -949,7 +957,7 @@ local function refresh_browser()
         end
     else
         state.browser_items[#state.browser_items + 1] = {
-            label = ".. (All Projects)",
+            label = ".. (All Folders)",
             name = "..",
             is_up = true,
         }
@@ -973,14 +981,37 @@ local function refresh_browser()
 end
 
 local function open_browser()
-    state.browser_level = "files"
+    if state.project and fs.is_dir(PROJECTS_ROOT .. "/" .. state.project) then
+        state.browser_level = "files"
+        state.browser_project = state.project
+        state.browser_idx = 1
+        refresh_browser()
+        for i, item in ipairs(state.browser_items) do
+            if item.name == state.file then
+                state.browser_idx = i
+                break
+            end
+        end
+    else
+        state.browser_level = "projects"
+        state.browser_project = nil
+        state.browser_idx = 1
+        refresh_browser()
+    end
+    state.mode = "browser"
+end
+
+local function open_projects_browser()
+    state.browser_level = "projects"
     state.browser_project = state.project
     state.browser_idx = 1
     refresh_browser()
-    for i, item in ipairs(state.browser_items) do
-        if item.name == state.file then
-            state.browser_idx = i
-            break
+    if state.project then
+        for i, item in ipairs(state.browser_items) do
+            if item.name == state.project then
+                state.browser_idx = i
+                break
+            end
         end
     end
     state.mode = "browser"
@@ -1206,14 +1237,14 @@ local function draw_status_bars(total_lines, cur_line)
     end
     local dirty_mark = (state.doc and state.doc:dirty()) and "*" or ""
     local wc = state.doc and state.doc:word_count() or 0
-    local right_hdr = (state.mode == "repl")
+    local right_hdr = (state.mode == "repl" or not state.doc)
         and string.format("%s %d%%", hhmm, pct)
         or string.format("%dw %s %d%%", wc, hhmm, pct)
     local rw = display.measure(right_hdr)
 
     local left_src = (state.mode == "repl")
         and ("REPL:" .. state.repl.cwd)
-        or (state.project .. "/" .. state.file .. dirty_mark)
+        or ((state.project and state.file) and (state.project .. "/" .. state.file .. dirty_mark) or ("LuaWriterDeck " .. APP_VERSION))
     local left_hdr = truncate_to_width(left_src, w - rw - 18)
     display.text(PAD_X, 3, left_hdr, false)
     display.text(w - rw - PAD_X, 3, right_hdr, false)
@@ -1227,11 +1258,11 @@ local function draw_status_bars(total_lines, cur_line)
         draw_footer_prompt("Goto (line/%): ", state.goto_query, (w >= 360) and "Enter=Go Esc" or "Esc", true)
         return
     elseif state.mode == "new_item" then
-        local kind = (state.browser_level == "projects") and "New Proj: " or "New File: "
+        local kind = (state.browser_level == "projects") and "New Folder: " or "New File: "
         draw_footer_prompt(kind, state.new_name, nil, true)
         return
     elseif state.mode == "rename_item" then
-        local kind = (state.browser_level == "projects") and "Rename Proj: " or "Rename: "
+        local kind = (state.browser_level == "projects") and "Rename Folder: " or "Rename: "
         draw_footer_prompt(kind, state.new_name, nil, true)
         return
     elseif state.mode == "confirm_delete" then
@@ -1385,12 +1416,16 @@ local function draw_editor()
     local fg, bg = theme_colors()
     display.clear(bg)
 
+    if state.mode == "edit" and not state.doc then
+        open_projects_browser()
+    end
+
     if state.mode == "browser" or state.mode == "new_item" or
        state.mode == "rename_item" or state.mode == "confirm_delete" then
         draw_status_bars(1, 1)
         local title = (state.browser_level == "projects")
-            and "Projects (/lfs/projects)"
-            or ("Project: " .. state.browser_project)
+            and "Folders"
+            or ("Folder: " .. state.browser_project)
         state.browser_top = draw_list_overlay(title, state.browser_items, state.browser_idx, state.browser_top)
         display.flush()
         return
@@ -1732,7 +1767,18 @@ end
 local function handle_browser_key(ev)
     local k = ev.key
     if k == "Escape" then
-        state.mode = "edit"
+        if state.doc then
+            state.mode = "edit"
+        elseif state.browser_level == "files" then
+            state.browser_level = "projects"
+            state.browser_idx = 1
+            refresh_browser()
+            if state.browser_project then
+                select_browser_item(state.browser_project)
+            end
+        else
+            set_status("Open a file or ^N=New", 1800)
+        end
         return true
     elseif ev.ctrl and k == "n" then
         state.new_name = ""
@@ -1808,7 +1854,7 @@ local function handle_rename_item_key(ev)
                 local old_p = PROJECTS_ROOT .. "/" .. item.name
                 local new_p = PROJECTS_ROOT .. "/" .. name
                 if name == "_lua" or fs.exists(new_p) then
-                    set_status(name == "_lua" and "Reserved name" or "Project already exists", 2200)
+                    set_status(name == "_lua" and "Reserved name" or "Folder already exists", 2200)
                 elseif fs.rename(old_p, new_p) then
                     sd.sync_rename(item.name, name)
                     if state.project == item.name then
@@ -1821,7 +1867,7 @@ local function handle_rename_item_key(ev)
                     end
                     refresh_browser()
                     select_browser_item(name)
-                    set_status("Renamed project", 1800)
+                    set_status("Renamed folder", 1800)
                 else
                     set_status("Rename failed", 2200)
                 end
@@ -1876,7 +1922,7 @@ local function handle_confirm_delete_key(ev)
                     open_document(fp, ff, 0, 1)
                 end
                 refresh_browser()
-                set_status("Deleted project", 1800)
+                set_status("Deleted folder", 1800)
             else
                 set_status("Delete failed", 2200)
             end
@@ -2022,8 +2068,8 @@ else
     state.font_id = display.font()
 end
 
-local init_proj = cfg.project
-local init_file = cfg.file
+local init_proj = (cfg.project and cfg.project ~= "") and cfg.project or nil
+local init_file = (cfg.file and cfg.file ~= "") and cfg.file or nil
 local wal_doc_path, wal_recs = text.wal_inspect(WAL_PATH)
 if wal_doc_path and wal_recs and wal_recs > 0 and fs.exists(wal_doc_path) then
     local wp, wf = wal_doc_path:match("^/lfs/projects/([^/]+)/([^/]+)$")
@@ -2033,14 +2079,16 @@ if wal_doc_path and wal_recs and wal_recs > 0 and fs.exists(wal_doc_path) then
     end
 end
 ensure_lua_dir()
-if not init_proj or not init_file or not fs.exists(PROJECTS_ROOT .. "/" .. init_proj .. "/" .. init_file) then
-    init_proj, init_file = find_fallback_doc()
+if init_proj and init_file and fs.exists(PROJECTS_ROOT .. "/" .. init_proj .. "/" .. init_file) then
+    open_document(init_proj, init_file, tonumber(cfg.cursor) or 0, tonumber(cfg.top_line) or 1)
+    sys.log(string.format("Resumed %s/%s cursor=%d len=%d", state.project, state.file, state.cursor, state.doc:len()))
+else
+    open_projects_browser()
+    sys.log("Started at Projects browser")
 end
-open_document(init_proj, init_file, tonumber(cfg.cursor) or 0, tonumber(cfg.top_line) or 1)
 if sd.mounted() then
     sd.mirror_all()
 end
-sys.log(string.format("Resumed %s/%s cursor=%d len=%d", state.project, state.file, state.cursor, state.doc:len()))
 draw_editor()
 
 local REPEAT_DELAY_MS    = 400
