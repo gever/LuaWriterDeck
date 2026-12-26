@@ -63,9 +63,9 @@ Like a typewriter, you kind of just type stuff and it goes into the document.
 
 ## 5. Open Preferences & Set Font
 
-1. Press **`Ctrl+P`** to open the **Settings & Fonts** page.
-2. Use **`Up`** / **`Down`** to highlight a **`Font:`** entry (the current font is marked with `*`).
-3. Press **`Enter`** to apply the font and return to your document.
+1. Press **`Ctrl+P`** to open the **Preferences** page.
+2. Select **`Change Font [<current>]`** and press **`Enter`** to open the font list.
+3. Use **`Up`** / **`Down`** to highlight a font (the current font is marked with `*`), then press **`Enter`** to apply it and return to your document.
    - *Shortcut: short-press **`KEY`** (top-left button) at any time to cycle through all 9 built-in fonts.*
 
 ---

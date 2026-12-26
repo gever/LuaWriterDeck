@@ -62,7 +62,7 @@ The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right
 | **`Shift+F3`** | Find previous match (wrapping around the document) |
 | **`Ctrl+G`** | Open the **Goto** prompt (jump to visual line number or percentage) |
 | **`Ctrl+Q`** | Exit editor to the **Folder & File Browser** |
-| **`Ctrl+P`** | Toggle **Settings & Fonts** / status view *(available in all modes)* |
+| **`Ctrl+P`** | Toggle **Preferences** / status menu *(available in all modes)* |
 | **`Ctrl+U`** | Enter / exit **USB-C Drive Mode** (MicroSD mass storage) |
 | **`Enter`** / **`KP_Enter`** | Insert newline |
 | **`Tab`** | Insert tab (rendered as 4 space widths) |
@@ -125,14 +125,16 @@ Folders are stored under `/lfs/projects/<folder>/<file>`.
 
 ---
 
-### Settings & Fonts Menu (`Ctrl+P`)
-Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Folder & File Browser, prompts, or USB-C Drive Mode) to toggle the Settings & Status menu.
+### Preferences Menu (`Ctrl+P`)
+Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Folder & File Browser, prompts, or USB-C Drive Mode) to toggle the **Preferences** menu. Selecting **`Change Font [<current>]`** opens a subpage listing all 9 available fonts.
 
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, enter/exit USB-C Drive Mode, or launch **Lua REPL** |
-| **`Ctrl+P`** or **`Esc`** | Close menu and return to the previous mode |
+| **`Enter`** / **`KP_Enter`** | Open subpage (`Change Font`), apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, enter/exit USB-C Drive Mode, or launch **Lua REPL** |
+| **`Backspace`** | Return to parent menu page (when inside a subpage) |
+| **`Esc`** | Return to parent menu page, or close menu from the root page |
+| **`Ctrl+P`** | Close menu and return to the previous mode |
 
 The menu also displays live **LittleFS usage (KB)**, **MicroSD free space (MB)** (or `SD:USB` while attached to a host PC), and **free PSRAM (KB)**.
 

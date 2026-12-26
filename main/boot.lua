@@ -63,6 +63,9 @@ local state = {
     new_name = "",
 
     -- Menu state
+    menu_page = "root",
+    menu_title = "Preferences",
+    menu_stack = {},
     menu_items = {},
     menu_idx = 1,
     menu_top = 1,
@@ -1017,64 +1020,58 @@ local function open_projects_browser()
     state.mode = "browser"
 end
 
-local function open_menu()
-    if state.mode ~= "menu" then
-        state.menu_return_mode = state.mode
-    end
+local function build_menu_root()
     local msc_on = usb.msc_active() or state.mode == "usb_msc"
-    state.menu_items = {}
-    for _, f in ipairs(fonts) do
-        local mark = (f.id == state.font_id) and "* " or "  "
-        state.menu_items[#state.menu_items + 1] = {
-            label = mark .. "Font: " .. f.id .. " (" .. f.name .. ")",
-            action = "font",
-            value = f.id,
-        }
-    end
-    state.menu_items[#state.menu_items + 1] = {
+    local items = {}
+    items[#items + 1] = {
+        label = "  Change Font [" .. state.font_id .. "]",
+        action = "submenu",
+        value = "fonts",
+    }
+    items[#items + 1] = {
         label = "  Rotate: " .. (state.rotation == "landscape" and "Switch to Portrait" or "Switch to Landscape"),
         action = "rotate",
     }
-    state.menu_items[#state.menu_items + 1] = {
+    items[#items + 1] = {
         label = "  Theme: " .. (state.dark_mode and "Switch to Light Mode" or "Switch to Dark Mode"),
         action = "dark_mode",
     }
     if state.mode == "repl" or (state.mode == "menu" and state.menu_return_mode == "repl") then
-        state.menu_items[#state.menu_items + 1] = {
+        items[#items + 1] = {
             label = "  Lua REPL: Exit to Editor",
             action = "repl_exit",
         }
     else
-        state.menu_items[#state.menu_items + 1] = {
+        items[#items + 1] = {
             label = "  Lua REPL (Interactive Shell)",
             action = "repl",
         }
     end
-    state.menu_items[#state.menu_items + 1] = {
+    items[#items + 1] = {
         label = "  BLE: Scan & Pair Keyboard",
         action = "ble_scan",
     }
-    state.menu_items[#state.menu_items + 1] = {
+    items[#items + 1] = {
         label = "  BLE: Forget Paired Keyboards",
         action = "ble_forget",
     }
     if msc_on then
-        state.menu_items[#state.menu_items + 1] = {
+        items[#items + 1] = {
             label = "  USB-C Drive Mode: Exit & Sync",
             action = "usb_msc_exit",
         }
     else
-        state.menu_items[#state.menu_items + 1] = {
+        items[#items + 1] = {
             label = "  USB-C Drive Mode (SD Card)",
             action = "usb_msc",
         }
         if sd.mounted() then
-            state.menu_items[#state.menu_items + 1] = {
+            items[#items + 1] = {
                 label = "  SD: Mirror & Snapshot Now",
                 action = "sd_sync",
             }
         else
-            state.menu_items[#state.menu_items + 1] = {
+            items[#items + 1] = {
                 label = "  SD: Mount MicroSD Card",
                 action = "sd_mount",
             }
@@ -1093,7 +1090,7 @@ local function open_menu()
             sd_str = "SD:ok"
         end
     end
-    state.menu_items[#state.menu_items + 1] = {
+    items[#items + 1] = {
         label = string.format("  LFS:%d/%dK | %s | PS:%dK",
             math.floor((used_b or 0) / 1024),
             math.floor((total_b or 0) / 1024),
@@ -1101,8 +1098,73 @@ local function open_menu()
             math.floor((mem.psram or 0) / 1024)),
         action = "noop",
     }
-    state.menu_idx = 1
-    state.menu_top = 1
+    return "Preferences", items, 1
+end
+
+local function build_menu_fonts()
+    local items = {
+        { label = ".. (Back)", action = "back" },
+    }
+    local sel_idx = 1
+    for _, f in ipairs(fonts) do
+        local mark = (f.id == state.font_id) and "* " or "  "
+        items[#items + 1] = {
+            label = mark .. f.id .. " (" .. f.name .. ")",
+            action = "font",
+            value = f.id,
+        }
+        if f.id == state.font_id then
+            sel_idx = #items
+        end
+    end
+    return "Change Font", items, sel_idx
+end
+
+local MENU_PAGES = {
+    root = build_menu_root,
+    fonts = build_menu_fonts,
+}
+
+local function load_menu_page(page_id, keep_idx, keep_top)
+    local builder = MENU_PAGES[page_id] or build_menu_root
+    local title, items, default_idx = builder()
+    state.menu_page = MENU_PAGES[page_id] and page_id or "root"
+    state.menu_title = title
+    state.menu_items = items
+    state.menu_idx = math.max(1, math.min(#items, keep_idx or default_idx or 1))
+    state.menu_top = keep_top or 1
+end
+
+local function push_menu_page(page_id)
+    state.menu_stack[#state.menu_stack + 1] = {
+        page = state.menu_page,
+        idx = state.menu_idx,
+        top = state.menu_top,
+    }
+    load_menu_page(page_id)
+end
+
+local function pop_menu_page()
+    local prev = table.remove(state.menu_stack)
+    if prev then
+        load_menu_page(prev.page, prev.idx, prev.top)
+        return true
+    end
+    return false
+end
+
+local function close_menu(next_mode)
+    state.menu_stack = {}
+    state.menu_page = "root"
+    state.mode = next_mode
+end
+
+local function open_menu()
+    if state.mode ~= "menu" then
+        state.menu_return_mode = state.mode
+    end
+    state.menu_stack = {}
+    load_menu_page("root", 1, 1)
     state.mode = "menu"
 end
 
@@ -1434,7 +1496,7 @@ local function draw_editor()
         return
     elseif state.mode == "menu" then
         draw_status_bars(1, 1)
-        state.menu_top = draw_list_overlay("Settings & Fonts", state.menu_items, state.menu_idx, state.menu_top)
+        state.menu_top = draw_list_overlay(state.menu_title or "Preferences", state.menu_items, state.menu_idx, state.menu_top)
         display.flush()
         return
     elseif state.mode == "repl" then
@@ -1981,8 +2043,12 @@ local function handle_menu_key(ev)
     local k = ev.key
     local ret_mode = state.menu_return_mode or "edit"
     if k == "Escape" then
-        state.mode = ret_mode
+        if not pop_menu_page() then
+            close_menu(ret_mode)
+        end
         return true
+    elseif k == "Backspace" then
+        return pop_menu_page()
     elseif k == "Up" then
         if state.menu_idx > 1 then state.menu_idx = state.menu_idx - 1 end
         return true
@@ -1992,43 +2058,55 @@ local function handle_menu_key(ev)
     elseif k == "Enter" or k == "KP_Enter" then
         local item = state.menu_items[state.menu_idx]
         if not item then return true end
-        if item.action == "font" then
+        if item.action == "submenu" then
+            push_menu_page(item.value)
+        elseif item.action == "back" then
+            if not pop_menu_page() then
+                close_menu(ret_mode)
+            end
+        elseif item.action == "font" then
             state.font_id = item.value
             display.set_font(state.font_id)
             state.goal_px = nil
             keep_cursor_visible()
             save_session()
-            state.mode = ret_mode
+            close_menu(ret_mode)
         elseif item.action == "rotate" then
             toggle_rotation()
-            state.mode = ret_mode
+            close_menu(ret_mode)
         elseif item.action == "dark_mode" then
             toggle_dark_mode()
-            state.mode = ret_mode
+            close_menu(ret_mode)
         elseif item.action == "repl" then
+            state.menu_stack = {}
+            state.menu_page = "root"
             enter_repl()
         elseif item.action == "repl_exit" then
+            state.menu_stack = {}
+            state.menu_page = "root"
             exit_repl()
         elseif item.action == "ble_scan" then
             ble.scan(6)
-            state.mode = ret_mode
+            close_menu(ret_mode)
         elseif item.action == "ble_forget" then
             ble.forget()
-            state.mode = ret_mode
+            close_menu(ret_mode)
         elseif item.action == "usb_msc" then
+            state.menu_stack = {}
+            state.menu_page = "root"
             if not enter_usb_drive_mode() then
                 state.mode = ret_mode
             end
         elseif item.action == "usb_msc_exit" then
             exit_usb_drive_mode()
-            state.mode = "edit"
+            close_menu("edit")
         elseif item.action == "sd_sync" then
             save_current_doc(true, true)
             local copied = sd.mirror_all()
-            state.mode = ret_mode
+            close_menu(ret_mode)
             set_status("SD synced (" .. tostring(copied or 0) .. " files)", 2200)
         elseif item.action == "sd_mount" then
-            state.mode = ret_mode
+            close_menu(ret_mode)
             if sd.mount() then
                 local copied = sd.mirror_all()
                 set_status("SD mounted (" .. tostring(copied or 0) .. " synced)", 2200)
@@ -2203,7 +2281,7 @@ end
 local function dispatch_key(ev)
     if ev.ctrl and ev.key == "p" then
         if state.mode == "menu" then
-            state.mode = state.menu_return_mode or "edit"
+            close_menu(state.menu_return_mode or "edit")
         else
             open_menu()
         end
