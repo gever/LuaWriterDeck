@@ -6,12 +6,13 @@
 
 ## Hardware Buttons
 
-The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right: `KEY` and 'POWER' and `BOOT`). Short presses trigger on release (after a 30 ms debounce); long presses trigger after holding for **700 ms**.
+The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right: `KEY`, `PWR`, and `BOOT`). For `KEY` and `BOOT`, short presses trigger on release (after a 30 ms debounce) and long presses trigger after holding for **700 ms**; `PWR` is the hardware power button.
 
-| Button | GPIO | Short Press | Long Press (≥ 700 ms) |
+| Button | GPIO | Short Press | Long Press |
 | :--- | :--- | :--- | :--- |
-| **`KEY`** | GPIO 18 | Cycle through the 9 built-in display fonts (or exit USB-C Drive Mode) | Toggle screen orientation (`landscape` ↔ `portrait`) |
-| **`BOOT`** | GPIO 0 | Start a 6-second BLE HID keyboard scan & pair | Forget all bonded BLE keyboards from NVS |
+| **`KEY`** | GPIO 18 | Cycle through the 9 built-in display fonts (or exit USB-C Drive Mode) | Toggle screen orientation (`landscape` ↔ `portrait`) *(≥ 700 ms)* |
+| **`PWR`** | — | Turn on (power on the device) | Turn off (power off the device) *(~2 s)* |
+| **`BOOT`** | GPIO 0 | Start a 6-second BLE HID keyboard scan & pair | Forget all bonded BLE keyboards from NVS *(≥ 700 ms)* |
 | **`KEY + BOOT`** | GPIO 18 + 0 | Hold both together (~80 ms) to toggle **USB-C Drive Mode** | — |
 
 > **Note:** Holding `BOOT` while pressing Reset (or plugging in USB while entering bootloader mode) puts the ESP32-S3 into ROM download mode for serial/Web-Serial firmware flashing. During normal operation after boot, `BOOT` acts as the BLE pairing/unpairing button above.
