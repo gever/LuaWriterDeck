@@ -86,9 +86,8 @@ esp_err_t storage_sd_mirror_file(const char *project, const char *filename);
 /** Mirror all projects/files from /lfs/projects to /sdcard/mirror (only changed/missing). */
 esp_err_t storage_sd_mirror_all(size_t *out_copied);
 
-/** Concatenate all files in /lfs/projects/<project>/ into /sdcard/export/<project>_<ts>.txt. */
-esp_err_t storage_sd_export_project(const char *project, const char *timestamp_str,
-                                    char *out_filename, size_t out_cap);
+/** Concatenate all files in /lfs/projects/<project>/ into /sdcard/export/<project>_<seq>.txt. */
+esp_err_t storage_sd_export_project(const char *project, char *out_filename, size_t out_cap);
 
 /** List valid importable files (.txt, .md, .lua) in /sdcard/import/. */
 esp_err_t storage_sd_list_import(storage_dir_entry_t **out_entries, size_t *out_count, size_t *out_skipped);
@@ -99,12 +98,10 @@ esp_err_t storage_sd_import_file(const char *sd_filename, const char *target_pro
                                  char *out_proj, size_t out_proj_cap,
                                  char *out_dest_name, size_t out_name_cap);
 
-/** Save an RTC-timestamped snapshot under /sdcard/backups/<project>/ and prune oldest > max_keep. */
-esp_err_t storage_sd_snapshot_file(const char *project, const char *filename,
-                                   const char *timestamp_str, int max_keep);
+/** Save a monotonically-numbered snapshot under /sdcard/backups/<project>/ and prune oldest > max_keep. */
+esp_err_t storage_sd_snapshot_file(const char *project, const char *filename, int max_keep);
 esp_err_t storage_sd_snapshot_data(const char *project, const char *filename,
-                                   const void *data, size_t len,
-                                   const char *timestamp_str, int max_keep);
+                                   const void *data, size_t len, int max_keep);
 
 /* ==================== USB-C Mass Storage Mode (TinyUSB MSC) ==================== */
 

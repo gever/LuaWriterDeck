@@ -538,9 +538,8 @@ static int l_sd_mirror_all(lua_State *L)
 static int l_sd_export_project(lua_State *L)
 {
     const char *project = luaL_checkstring(L, 1);
-    const char *ts = luaL_checkstring(L, 2);
     char out_name[128] = {0};
-    esp_err_t err = storage_sd_export_project(project, ts, out_name, sizeof(out_name));
+    esp_err_t err = storage_sd_export_project(project, out_name, sizeof(out_name));
     if (err != ESP_OK) {
         lua_pushnil(L);
         lua_pushstring(L, (err == ESP_ERR_NOT_FOUND) ? "No text files in project" : esp_err_to_name(err));
@@ -620,9 +619,8 @@ static int l_sd_snapshot_file(lua_State *L)
 {
     const char *project = luaL_checkstring(L, 1);
     const char *filename = luaL_checkstring(L, 2);
-    const char *ts = luaL_checkstring(L, 3);
-    int max_keep = (int)luaL_optinteger(L, 4, 20);
-    lua_pushboolean(L, storage_sd_snapshot_file(project, filename, ts, max_keep) == ESP_OK);
+    int max_keep = (int)luaL_optinteger(L, 3, 20);
+    lua_pushboolean(L, storage_sd_snapshot_file(project, filename, max_keep) == ESP_OK);
     return 1;
 }
 
@@ -631,8 +629,7 @@ static int l_sd_snapshot_doc(lua_State *L)
     text_doc_t *doc = check_doc(L, 1);
     const char *project = luaL_checkstring(L, 2);
     const char *filename = luaL_checkstring(L, 3);
-    const char *ts = luaL_checkstring(L, 4);
-    int max_keep = (int)luaL_optinteger(L, 5, 20);
+    int max_keep = (int)luaL_optinteger(L, 4, 20);
 
     char *buf = NULL;
     size_t len = 0;
@@ -640,7 +637,7 @@ static int l_sd_snapshot_doc(lua_State *L)
         lua_pushboolean(L, 0);
         return 1;
     }
-    esp_err_t err = storage_sd_snapshot_data(project, filename, buf, len, ts, max_keep);
+    esp_err_t err = storage_sd_snapshot_data(project, filename, buf, len, max_keep);
     free(buf);
     lua_pushboolean(L, err == ESP_OK);
     return 1;

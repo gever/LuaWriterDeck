@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/usb_serial_jtag_hal.h"
+#include "nvs.h"
 #include "sdmmc_cmd.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
@@ -31,6 +32,8 @@ static const char *TAG = "storage_sd";
 #define COPY_CHUNK_SIZE     4096
 #define MAX_IMPORT_BYTES    (4U * 1024U * 1024U)
 #define IMPORT_LFS_HEADROOM (64U * 1024U)
+#define SEQ_NVS_NAMESPACE   "deck"
+#define SEQ_NVS_KEY         "sd_seq"
 
 static const char SD_README_TEXT[] =
     "LuaWriterDeck MicroSD Card\n"
@@ -51,6 +54,8 @@ static volatile bool s_usb_attached = false;
 static volatile bool s_host_ejected = false;
 static portMUX_TYPE s_fmt_spinlock = portMUX_INITIALIZER_UNLOCKED;
 static storage_sd_format_status_t s_fmt_status = {0};
+static portMUX_TYPE s_seq_spinlock = portMUX_INITIALIZER_UNLOCKED;
+static uint64_t s_seq_ram_fallback = 0;
 
 static bool has_ext_ci(const char *name, const char *ext)
 {
@@ -850,13 +855,77 @@ static void prune_old_snapshots(const char *bak_dir, const char *filename, int m
     free(names);
 }
 
-static void build_snapshot_path(const char *bak_dir, const char *filename,
-                                const char *timestamp_str, char *out, size_t cap)
+static uint64_t parse_digits_u64(const char *s, size_t len)
 {
-    snprintf(out, cap, "%.200s/%.160s.%.64s.bak", bak_dir, filename, timestamp_str);
+    if (s == NULL || len == 0) {
+        return 0;
+    }
+    uint64_t val = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (!isdigit((unsigned char)s[i])) {
+            return 0;
+        }
+        val = val * 10ULL + (uint64_t)(s[i] - '0');
+    }
+    return val;
+}
+
+static void alloc_next_seq(uint64_t min_existing, char *out_str, size_t out_cap)
+{
+    uint64_t next = 0;
+    nvs_handle_t h = 0;
+    if (nvs_open(SEQ_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        uint64_t stored = 0;
+        esp_err_t err = nvs_get_u64(h, SEQ_NVS_KEY, &stored);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+            stored = 0;
+        }
+        uint64_t base = (stored > min_existing) ? stored : min_existing;
+        next = base + 1ULL;
+        if (nvs_set_u64(h, SEQ_NVS_KEY, next) == ESP_OK) {
+            nvs_commit(h);
+        }
+        nvs_close(h);
+    } else {
+        portENTER_CRITICAL(&s_seq_spinlock);
+        uint64_t base = (s_seq_ram_fallback > min_existing) ? s_seq_ram_fallback : min_existing;
+        next = base + 1ULL;
+        s_seq_ram_fallback = next;
+        portEXIT_CRITICAL(&s_seq_spinlock);
+    }
+
+    if (out_str != NULL && out_cap > 0) {
+        snprintf(out_str, out_cap, "%08llu", (unsigned long long)next);
+    }
+}
+
+static uint64_t parse_snapshot_seq(const char *newest_path, const char *filename)
+{
+    if (newest_path == NULL || filename == NULL) {
+        return 0;
+    }
+    const char *base = strrchr(newest_path, '/');
+    base = (base != NULL) ? (base + 1) : newest_path;
+    size_t flen = strlen(filename);
+    size_t blen = strlen(base);
+    if (blen <= flen + 5 || strncmp(base, filename, flen) != 0 || base[flen] != '.') {
+        return 0;
+    }
+    const char *tag = base + flen + 1;
+    const char *bak = strstr(tag, ".bak");
+    if (bak == NULL || bak[4] != '\0') {
+        return 0;
+    }
+    return parse_digits_u64(tag, (size_t)(bak - tag));
+}
+
+static void build_snapshot_path(const char *bak_dir, const char *filename,
+                                const char *seq_str, char *out, size_t cap)
+{
+    snprintf(out, cap, "%.200s/%.160s.%.64s.bak", bak_dir, filename, seq_str);
     if (storage_exists(out)) {
         for (int s = 1; s < 10; s++) {
-            snprintf(out, cap, "%.200s/%.160s.%.64s_%d.bak", bak_dir, filename, timestamp_str, s);
+            snprintf(out, cap, "%.200s/%.160s.%.64s_%d.bak", bak_dir, filename, seq_str, s);
             if (!storage_exists(out)) {
                 break;
             }
@@ -864,13 +933,12 @@ static void build_snapshot_path(const char *bak_dir, const char *filename,
     }
 }
 
-esp_err_t storage_sd_snapshot_file(const char *project, const char *filename,
-                                   const char *timestamp_str, int max_keep)
+esp_err_t storage_sd_snapshot_file(const char *project, const char *filename, int max_keep)
 {
     if (!storage_sd_is_mounted()) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (project == NULL || filename == NULL || timestamp_str == NULL) {
+    if (project == NULL || filename == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -894,8 +962,11 @@ esp_err_t storage_sd_snapshot_file(const char *project, const char *filename,
         return ESP_OK; /* Identical to most recent snapshot */
     }
 
+    char seq_str[24];
+    alloc_next_seq(parse_snapshot_seq(newest, filename), seq_str, sizeof(seq_str));
+
     char dst_path[768];
-    build_snapshot_path(bak_dir, filename, timestamp_str, dst_path, sizeof(dst_path));
+    build_snapshot_path(bak_dir, filename, seq_str, dst_path, sizeof(dst_path));
 
     err = copy_file_atomic(src_path, dst_path);
     if (err == ESP_OK) {
@@ -906,13 +977,12 @@ esp_err_t storage_sd_snapshot_file(const char *project, const char *filename,
 }
 
 esp_err_t storage_sd_snapshot_data(const char *project, const char *filename,
-                                   const void *data, size_t len,
-                                   const char *timestamp_str, int max_keep)
+                                   const void *data, size_t len, int max_keep)
 {
     if (!storage_sd_is_mounted()) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (project == NULL || filename == NULL || timestamp_str == NULL || (data == NULL && len > 0)) {
+    if (project == NULL || filename == NULL || (data == NULL && len > 0)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -935,8 +1005,11 @@ esp_err_t storage_sd_snapshot_data(const char *project, const char *filename,
         }
     }
 
+    char seq_str[24];
+    alloc_next_seq(parse_snapshot_seq(newest, filename), seq_str, sizeof(seq_str));
+
     char dst_path[768];
-    build_snapshot_path(bak_dir, filename, timestamp_str, dst_path, sizeof(dst_path));
+    build_snapshot_path(bak_dir, filename, seq_str, dst_path, sizeof(dst_path));
 
     err = storage_write_atomic(dst_path, data, len);
     if (err == ESP_OK) {
@@ -1013,8 +1086,38 @@ static void sanitize_import_filename(const char *src, char *dst, size_t cap, boo
     snprintf(dst, cap, "%s%s", stem, ext);
 }
 
-esp_err_t storage_sd_export_project(const char *project, const char *timestamp_str,
-                                    char *out_filename, size_t out_cap)
+static uint64_t scan_export_max_seq(const char *clean_proj)
+{
+    DIR *dir = opendir(STORAGE_SD_EXPORT);
+    if (dir == NULL) {
+        return 0;
+    }
+    size_t plen = strlen(clean_proj);
+    uint64_t max_seq = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        size_t nlen = strlen(ent->d_name);
+        if (nlen <= plen + 5) {
+            continue;
+        }
+        if (strncmp(ent->d_name, clean_proj, plen) != 0 || ent->d_name[plen] != '_') {
+            continue;
+        }
+        if (strcasecmp(ent->d_name + nlen - 4, ".txt") != 0) {
+            continue;
+        }
+        const char *digits = ent->d_name + plen + 1;
+        size_t dlen = nlen - plen - 5;
+        uint64_t v = parse_digits_u64(digits, dlen);
+        if (v > max_seq) {
+            max_seq = v;
+        }
+    }
+    closedir(dir);
+    return max_seq;
+}
+
+esp_err_t storage_sd_export_project(const char *project, char *out_filename, size_t out_cap)
 {
     if (out_filename != NULL && out_cap > 0) {
         out_filename[0] = '\0';
@@ -1053,12 +1156,13 @@ esp_err_t storage_sd_export_project(const char *project, const char *timestamp_s
     }
 
     char clean_proj[64];
-    char clean_ts[40];
     sanitize_token(project, clean_proj, sizeof(clean_proj), "project");
-    sanitize_token(timestamp_str, clean_ts, sizeof(clean_ts), "export");
+
+    char seq_str[24];
+    alloc_next_seq(scan_export_max_seq(clean_proj), seq_str, sizeof(seq_str));
 
     char exp_name[128];
-    snprintf(exp_name, sizeof(exp_name), "%.56s_%.32s.txt", clean_proj, clean_ts);
+    snprintf(exp_name, sizeof(exp_name), "%.56s_%.24s.txt", clean_proj, seq_str);
 
     char dst_path[512];
     char tmp_path[528];

@@ -170,22 +170,13 @@ local function keep_cursor_visible()
     end
 end
 
-local function rtc_timestamp_str()
-    local t = rtc.get()
-    if t and t.valid then
-        return string.format("%04d%02d%02d-%02d%02d%02d",
-            t.year, t.month, t.day, t.hour, t.min, t.sec)
-    end
-    return string.format("boot-%08d", math.floor(sys.uptime_ms() / 1000))
-end
-
 local function maybe_snapshot_doc(doc, project, file, force)
     if not sd.mounted() or not doc then return end
     local now = sys.uptime_ms()
     if not force and (now - state.last_snapshot_ms < SNAPSHOT_INTERVAL_MS) then
         return
     end
-    if sd.snapshot_doc(doc, project, file, rtc_timestamp_str(), SNAPSHOT_MAX_KEEP) then
+    if sd.snapshot_doc(doc, project, file, SNAPSHOT_MAX_KEEP) then
         state.last_snapshot_ms = now
     end
 end
@@ -200,7 +191,7 @@ local function save_current_doc(quiet, force_snap)
             sd.mirror_file(state.project, state.file)
             local now = sys.uptime_ms()
             if force_snap or (now - state.last_snapshot_ms >= SNAPSHOT_INTERVAL_MS) then
-                if sd.snapshot_file(state.project, state.file, rtc_timestamp_str(), SNAPSHOT_MAX_KEEP) then
+                if sd.snapshot_file(state.project, state.file, SNAPSHOT_MAX_KEEP) then
                     state.last_snapshot_ms = now
                 end
             end
@@ -2309,7 +2300,7 @@ local function handle_menu_key(ev)
             if state.doc and state.doc:dirty() and proj == state.project then
                 save_current_doc(true, true)
             end
-            local exp_name, err = sd.export_project(proj, rtc_timestamp_str())
+            local exp_name, err = sd.export_project(proj)
             if exp_name then
                 close_menu(ret_mode)
                 set_status("Exported: " .. exp_name, 3000)

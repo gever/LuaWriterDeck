@@ -69,7 +69,7 @@ A standard `idf.py flash` only updates the bootloader, partition table, and app 
 - **Display Orientation:** Configurable rotation supporting both **landscape (`400 × 300`)** and **portrait (`300 × 400`)**, defaulting to **landscape** first.
 - **Storage & USB-C Drive Model (Dual-Tier Redundancy):**
   - **Primary Live Working Store (Internal LittleFS):** All active editing, write-ahead/journaled autosaves, atomic temp-file writes, and session state (last project, active file, exact cursor offset, scroll position) live on a crash-safe **LittleFS** partition in internal Flash.
-  - **Mirror, Snapshots, Export/Import & USB-C Drive (FAT32 MicroSD):** Projects and timestamped rolling backups mirror one-way to `/sdcard/mirror/` and `/sdcard/backups/` on a **FAT32-formatted MicroSD card**, while `/sdcard/export/` and `/sdcard/import/` provide explicit outbound project export and safe inbound file intake. When plugged into a computer over USB-C, the device exposes the MicroSD card as a standard **USB Mass Storage (TinyUSB MSC)** drive with clean editor-flush/lock handoff without implicit host-to-flash overwrites.
+  - **Mirror, Snapshots, Export/Import & USB-C Drive (FAT32 MicroSD):** Projects and monotonically numbered rolling backups mirror one-way to `/sdcard/mirror/` and `/sdcard/backups/` on a **FAT32-formatted MicroSD card**, while `/sdcard/export/` and `/sdcard/import/` provide explicit outbound project export and safe inbound file intake. When plugged into a computer over USB-C, the device exposes the MicroSD card as a standard **USB Mass Storage (TinyUSB MSC)** drive with clean editor-flush/lock handoff without implicit host-to-flash overwrites.
 - **Wi-Fi Backup / Upload:** On-demand and scheduled **HTTP PUT** uploads to a **user-configurable IP address** (with local Wi-Fi config, offline retry queue, and integrity verification).
 
 ---
@@ -80,7 +80,7 @@ A standard `idf.py flash` only updates the bootloader, partition table, and app 
 A writer's manuscript is irreplaceable. Every layer prioritizes durability over convenience:
 
 - **Crash-Safe Saves:** Active edits on LittleFS use journaled/append-log autosaves and atomic write-sync-rename cycles so sudden battery loss or reset never leaves a truncated or zeroed file.
-- **Rolling Local Backups:** Automatic RTC-timestamped snapshots (via PCF85063) triggered on idle intervals, session boundaries, and before large deletions—mirrored onto the FAT32 MicroSD card.
+- **Rolling Local Backups:** Automatic monotonically numbered snapshots (using a persistent NVS sequence counter) triggered on idle intervals, session boundaries, and before large deletions—stored on the FAT32 MicroSD card.
 - **USB-C Drive Mode:** Plugging into a host PC exposes the FAT32 MicroSD via TinyUSB MSC without requiring custom host software. While mounted by the host, live editing pauses/locks safely while keeping `/lfs` authoritative (use `/sdcard/import/` for explicit inbound drafts).
 - **Wi-Fi HTTP PUT Upload:** Pushes modified project files and snapshots to a configured IP endpoint on the local network with retry/backoff and checksum/status tracking.
 
@@ -228,11 +228,16 @@ Internal LittleFS (`/lfs`) remains the **Single Source of Truth** for all live e
 
 2. **File Export (`/sdcard/export/`) — *Device → SD Only***
    - Serves the primary use case cleanly with a dedicated **Export Project** command.
-   - Concatenates the text files in the current project folder (in deterministic order with optional section dividers) into a single flat export file (e.g., `/sdcard/export/<project>_YYYYMMDD.txt`) that users can move, rename, or delete freely on a PC.
+   - Concatenates the text files in the current project folder (in deterministic order with optional section dividers) into a single flat export file (e.g., `/sdcard/export/<project>_00000042.txt`) that users can move, rename, or delete freely on a PC.
 
 3. **File Import (`/sdcard/import/`) — *SD → Device Only (Explicit User Action)***
    - Serves the secondary use case via a sandboxed intake folder and an explicit on-device **Import from SD** picker rather than silent post-USB sync.
    - Validates at the boundary: filters to supported extensions (`.txt`, `.md`, plus `.lua` for `_lua`), skips hidden/OS dotfiles (`.*`, `._*`), checks file size against free LittleFS/PSRAM before copying, sanitizes filenames, applies plain-ASCII/newline normalization, and handles collisions explicitly without altering unrelated live projects.
+
+### Why a Monotonic Counter Replaced RTC Timestamps on SD
+- **No dependency on clock state or coin cell:** The PCF85063 RTC requires the user to set the time (and loses it if both the 18650 and backup coin cell are disconnected). Without a valid RTC, falling back to `boot-<uptime>` reset to zero on every reboot—causing lexicographical pruning (`strcmp`) to sort newer backups *before* older ones from prior boots.
+- **Zero-padded NVS sequence (`%08llu`):** `storage_sd.c` persists a 64-bit monotonic counter (`sd_seq` in NVS namespace `"deck"`) that increments only when a snapshot or export is actually written (after deduplication checks). Formatting as fixed-width 8-digit numbers (`00000001`, `00000002`, ...) guarantees strict chronological ASCII sorting across reboots and SD card swaps.
+- **Collision / flash-erase resilience:** Before allocating the next sequence ID, `storage_sd.c` checks existing sequence numbers in the target `/sdcard/backups/<project>/` or `/sdcard/export/` directory and advances past any higher number on disk (preventing overwrites or mis-ordering even after `idf.py erase-flash`).
 
 ### Guiding Best Practices
 - **Eliminate silent two-way sync** between a live embedded flash store and a host-mounted FAT32 block device.

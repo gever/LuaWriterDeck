@@ -152,7 +152,7 @@ Flushes any unsaved edits, mirrors `/lfs/projects/` to `/sdcard/mirror/`, pauses
 ---
 
 ### Exporting & Importing via MicroSD (`Ctrl+P`)
-* **Export Project (`SD: Export [<project>]` / `SD: Export Project...`):** Concatenates all text files in the selected project folder (in alphabetical order, with `=== <filename> ===` dividers when there are multiple files) and writes a single flat file to `/sdcard/export/<project>_<timestamp>.txt`.
+* **Export Project (`SD: Export [<project>]` / `SD: Export Project...`):** Concatenates all text files in the selected project folder (in alphabetical order, with `=== <filename> ===` dividers when there are multiple files) and writes a single flat file to `/sdcard/export/<project>_<seq>.txt` (e.g., `MyNovel_00000001.txt`).
 * **Import File (`SD: Import from /sdcard/import...`):** Lists `.txt`, `.md`, and `.lua` files placed in `/sdcard/import/` (skipping hidden dotfiles, subdirectories, and unsupported formats; 4 MB max and LittleFS free-space checked). `.txt`/`.md` files import into the active project (or `Imported/` if none is open) and open in the editor; `.lua` files import into `/lfs/projects/_lua/`. On name collisions, press **`O`** to overwrite, **`K`** to keep both (`_1`, `_2`, ...), or **`Esc`** to cancel. Imported source files are moved out of `/sdcard/import/` into `/sdcard/import/imported/`.
 
 ---
@@ -210,7 +210,7 @@ On first boot, LittleFS is mounted at `/lfs` (starting at the **Folders** browse
 - `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`, `dark_mode`).
 - `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
 - `/sdcard/mirror/` — Non-destructive outbound mirror of `/lfs/projects/` (device → SD only).
-- `/sdcard/backups/` — RTC-timestamped rolling `.bak` snapshots (device → SD only).
+- `/sdcard/backups/` — Monotonically numbered rolling `.bak` snapshots (device → SD only, e.g., `chapter1.txt.00000001.bak`).
 - `/sdcard/export/` — Concatenated project exports created by **`SD: Export Project`**.
 - `/sdcard/import/` — Drop `.txt`, `.md`, or `.lua` files here for explicit import via **`SD: Import from /sdcard/import...`** (imported files move to `/sdcard/import/imported/`).
 - `/sdcard/README.txt` — Auto-created guide describing the SD folder layout.
@@ -274,7 +274,7 @@ You can partition and format any MicroSD card directly on LuaWriterDeck (regardl
 - **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
 - **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
 - **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
-- **MicroSD Mirroring, Export, Import & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror one-way to `/sdcard/mirror/` and RTC-timestamped backups save to `/sdcard/backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions). You can also concatenate an entire project to `/sdcard/export/` or explicitly import `.txt`/`.md`/`.lua` files from `/sdcard/import/` via `Ctrl+P`.
+- **MicroSD Mirroring, Export, Import & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror one-way to `/sdcard/mirror/` and monotonically numbered backups save to `/sdcard/backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions). You can also concatenate an entire project to `/sdcard/export/` or explicitly import `.txt`/`.md`/`.lua` files from `/sdcard/import/` via `Ctrl+P`.
 - **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). Host edits inside `mirror/` or `backups/` never overwrite internal LittleFS; use `/sdcard/import/` to bring files onto the device safely.
 - **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
 - **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)** via `Ctrl+P`, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `KEY` long press or `Ctrl+P`.

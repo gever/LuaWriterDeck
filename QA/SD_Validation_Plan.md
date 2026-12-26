@@ -25,12 +25,12 @@ This test plan validates the three-zone one-way MicroSD architecture (`/sdcard/m
 
 ### Test 2.1 — Single-file export
 1. Open a project with 1 file (`MyNovel/chapter1.txt`), make an unsaved edit (without manually saving first), and run **`Ctrl+P` → `SD: Export [MyNovel]`**.
-2. **Expected:** Status shows `Exported: MyNovel_<timestamp>.txt`. The dirty edit is flushed first, and `/sdcard/export/MyNovel_<timestamp>.txt` contains the full updated contents of `chapter1.txt`.
+2. **Expected:** Status shows `Exported: MyNovel_<seq>.txt` (8-digit zero-padded sequence, e.g., `MyNovel_00000001.txt`). The dirty edit is flushed first, and `/sdcard/export/MyNovel_<seq>.txt` contains the full updated contents of `chapter1.txt`.
 
 ### Test 2.2 — Multi-file concatenation order & dividers
 1. In a project folder, create multiple files (e.g., `01_intro.txt`, `02_middle.txt`, `03_end.md`), including at least one file that does *not* end with a trailing newline.
 2. Run **`Ctrl+P` → `SD: Export [<project>]`**.
-3. Enter USB-C Drive Mode (`Ctrl+U` or `KEY+BOOT`) and open `/sdcard/export/<project>_<timestamp>.txt` on a computer.
+3. Enter USB-C Drive Mode (`Ctrl+U` or `KEY+BOOT`) and open `/sdcard/export/<project>_<seq>.txt` on a computer.
 4. **Expected:** Files are concatenated in alphabetical order with `=== <filename> ===` dividers and clean blank-line separation between chapters (no merged lines).
 
 ### Test 2.3 — Export when no project is open
@@ -43,7 +43,7 @@ This test plan validates the three-zone one-way MicroSD architecture (`/sdcard/m
 
 ### Test 3.1 — Device edits & snapshots
 1. Edit a document, save (`Ctrl+S`), wait >5 minutes (or trigger a `>= 64`-byte deletion / switch files).
-2. Verify on SD that `/sdcard/mirror/<project>/<file>` updates and `/sdcard/backups/<project>/<file>.<ts>.bak` is created.
+2. Verify on SD that `/sdcard/mirror/<project>/<file>` updates and `/sdcard/backups/<project>/<file>.<seq>.bak` (e.g., `chapter1.txt.00000002.bak`) is created, and that sequence numbers stay strictly increasing across a reboot.
 
 ### Test 3.2 — Non-destructive on device delete/rename
 1. Delete or rename a file or folder on internal flash (e.g., via Lua REPL `rm` / `mv`).

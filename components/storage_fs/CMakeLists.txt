@@ -11,6 +11,7 @@ idf_component_register(
         fatfs
         sdmmc
         esp_driver_sdmmc
+        nvs_flash
         board_rlcd42
         hal
 )
