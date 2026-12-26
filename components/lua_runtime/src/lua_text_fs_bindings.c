@@ -573,17 +573,14 @@ static int l_usb_msc_enter(lua_State *L)
 static int l_usb_msc_exit(lua_State *L)
 {
     const char *active_rel = luaL_optstring(L, 1, NULL);
-    size_t updated = 0, added = 0, deleted = 0;
-    bool active_changed = false, active_deleted = false;
-    esp_err_t err = storage_usb_msc_exit(active_rel, &updated, &added, &deleted,
-                                         &active_changed, &active_deleted);
+    size_t updated = 0, added = 0;
+    bool active_changed = false;
+    esp_err_t err = storage_usb_msc_exit(active_rel, &updated, &added, &active_changed);
     lua_pushboolean(L, err == ESP_OK);
     lua_pushinteger(L, (lua_Integer)updated);
     lua_pushinteger(L, (lua_Integer)added);
-    lua_pushinteger(L, (lua_Integer)deleted);
     lua_pushboolean(L, active_changed);
-    lua_pushboolean(L, active_deleted);
-    return 6;
+    return 4;
 }
 
 static int l_usb_msc_active(lua_State *L)

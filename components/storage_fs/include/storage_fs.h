@@ -75,19 +75,19 @@ esp_err_t storage_sd_snapshot_data(const char *project, const char *filename,
 
 esp_err_t storage_usb_msc_enter(void);
 esp_err_t storage_usb_msc_exit(const char *active_rel_path,
-                               size_t *out_updated, size_t *out_added, size_t *out_deleted,
-                               bool *out_active_changed, bool *out_active_deleted);
+                               size_t *out_updated, size_t *out_added,
+                               bool *out_active_changed);
 bool storage_usb_msc_is_active(void);
 bool storage_usb_msc_host_attached(void);
 bool storage_usb_msc_host_ejected(void);
 
-/** Helper for reconciling host-modified/added/deleted folders and .txt/.md files between two trees. */
+/** Helper for reconciling host-modified/added .txt/.md files between two directory trees. */
 esp_err_t storage_reconcile_trees(const char *sd_projects_root,
                                   const char *lfs_projects_root,
                                   const char *manifest_path,
                                   const char *active_rel_path,
-                                  size_t *out_updated, size_t *out_added, size_t *out_deleted,
-                                  bool *out_active_changed, bool *out_active_deleted);
+                                  size_t *out_updated, size_t *out_added,
+                                  bool *out_active_changed);
 esp_err_t storage_write_manifest(const char *projects_root, const char *manifest_path);
 
 #ifdef __cplusplus

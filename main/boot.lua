@@ -4,7 +4,7 @@
 --   Ctrl+Z / Y   : Undo / Redo
 --   Ctrl+F / F3  : Find / Find Next (Shift+F3 Prev)
 --   Ctrl+G       : Goto line # or percentage (e.g. 420 or 50%)
---   Ctrl+Q       : Project & File Browser (^N=New ^R/F2=Rename)
+--   Ctrl+Q       : Project & File Browser (^N=New ^R/F2=Rename Del=Delete)
 --   Ctrl+P       : Settings (Font, Rotation, BLE, SD, USB-C Drive, Storage)
 --   Ctrl+U       : Toggle USB-C Drive Mode (also KEY+BOOT button chord)
 --   KEY short    : Cycle built-in fonts
@@ -37,7 +37,7 @@ local state = {
     dark_mode = false,
     doc = nil,
 
-    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "menu" | "usb_msc" | "repl"
+    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "usb_msc" | "repl"
     status_msg = nil,
     status_until = 0,
     last_edit_ms = 0,
@@ -274,57 +274,26 @@ local function exit_usb_drive_mode()
     if not usb.msc_active() and state.mode ~= "usb_msc" then return false end
     local was_menu = (state.mode == "menu")
     local rel = (state.project and state.file) and (state.project .. "/" .. state.file) or nil
-    local ok, upd, add, del, active_chg, active_del = usb.msc_exit(rel)
-    if active_del or (state.path and ok and not fs.exists(state.path)) then
-        state.doc = nil
-        state.project = nil
-        state.file = nil
-        state.path = nil
-        state.cursor = 0
-        state.top_line = 1
-        state.goal_px = nil
-        state.match_pos = nil
-        state.match_len = 0
-        state.session_dirty = false
-        os.remove(WAL_PATH)
-        save_session()
-    end
-    if state.browser_project and not fs.is_dir(PROJECTS_ROOT .. "/" .. state.browser_project) then
-        state.browser_level = "projects"
-        state.browser_project = nil
-        state.browser_idx = 1
-    end
+    local ok, upd, add, active_chg = usb.msc_exit(rel)
     if not was_menu or state.menu_return_mode == "usb_msc" then
         if state.doc then
             state.mode = "edit"
         else
-            if state.browser_level == "files" and state.browser_project then
-                refresh_browser()
-            else
-                state.browser_level = "projects"
-                state.browser_project = nil
-                state.browser_idx = 1
-                refresh_browser()
-            end
+            state.browser_level = "projects"
+            state.browser_project = nil
+            state.browser_idx = 1
             state.mode = "browser"
-        end
-    else
-        if not state.doc and state.menu_return_mode ~= "repl" then
-            state.menu_return_mode = "browser"
-        end
-        if state.menu_return_mode == "browser" then
-            refresh_browser()
         end
     end
     state.menu_return_mode = state.doc and "edit" or "browser"
-    if not active_del and active_chg and state.project and state.file then
+    if active_chg and state.project and state.file then
         state.doc = nil
         open_document(state.project, state.file, state.cursor, state.top_line)
     end
     if not ok then
         set_status("SD remount err", 3000)
-    elseif (upd or 0) > 0 or (add or 0) > 0 or (del or 0) > 0 then
-        set_status(string.format("USB Sync: %d upd, %d new, %d del", upd or 0, add or 0, del or 0), 3000)
+    elseif (upd or 0) > 0 or (add or 0) > 0 then
+        set_status(string.format("USB Sync: %d upd, %d new", upd or 0, add or 0), 3000)
     else
         set_status("USB Drive exited", 2000)
     end
@@ -956,6 +925,22 @@ local function enter_repl()
     state.mode = "repl"
 end
 
+local function find_fallback_doc()
+    local projs = fs.list(PROJECTS_ROOT)
+    for _, p in ipairs(projs) do
+        if p.is_dir and p.name ~= "_lua" then
+            local files = fs.list(PROJECTS_ROOT .. "/" .. p.name)
+            for _, f in ipairs(files) do
+                if not f.is_dir then
+                    return p.name, f.name
+                end
+            end
+            return p.name, "chapter1.txt"
+        end
+    end
+    return "MyNovel", "chapter1.txt"
+end
+
 -- ==================== Browser & Menu Builders ====================
 
 local function refresh_browser()
@@ -1283,6 +1268,10 @@ local function draw_status_bars(total_lines, cur_line)
         local kind = (state.browser_level == "projects") and "Rename Folder: " or "Rename: "
         draw_footer_prompt(kind, state.new_name, nil, true)
         return
+    elseif state.mode == "confirm_delete" then
+        local tname = state.browser_target and state.browser_target.name or ""
+        draw_footer_prompt("Delete '" .. tname .. "'? ", "", "(y/n)", false)
+        return
     end
 
     local ble_label
@@ -1302,7 +1291,7 @@ local function draw_status_bars(total_lines, cur_line)
     if state.status_msg and sys.uptime_ms() < state.status_until then
         left_ftr = state.status_msg
     elseif state.mode == "browser" then
-        left_ftr = (w >= 360) and "Enter ^N=New ^R=Ren Esc" or "^N=New ^R=Ren Esc"
+        left_ftr = (w >= 360) and "Enter ^N=New ^R=Ren Del Esc" or "^N=New ^R=Ren Del Esc"
     elseif state.mode == "menu" then
         left_ftr = "Enter=Select Esc=Back"
     elseif state.mode == "usb_msc" then
@@ -1435,7 +1424,7 @@ local function draw_editor()
     end
 
     if state.mode == "browser" or state.mode == "new_item" or
-       state.mode == "rename_item" then
+       state.mode == "rename_item" or state.mode == "confirm_delete" then
         draw_status_bars(1, 1)
         local title = (state.browser_level == "projects")
             and "Folders"
@@ -1807,6 +1796,14 @@ local function handle_browser_key(ev)
             return true
         end
         return false
+    elseif k == "Delete" or (ev.ctrl and k == "d") then
+        local item = state.browser_items[state.browser_idx]
+        if item and not item.is_up then
+            state.browser_target = item
+            state.mode = "confirm_delete"
+            return true
+        end
+        return false
     elseif k == "Up" then
         if state.browser_idx > 1 then state.browser_idx = state.browser_idx - 1 end
         return true
@@ -1905,6 +1902,50 @@ local function handle_rename_item_key(ev)
         return true
     elseif ev.char ~= nil and not ev.ctrl and #state.new_name < 32 then
         state.new_name = state.new_name .. ev.char
+        return true
+    end
+    return false
+end
+
+local function handle_confirm_delete_key(ev)
+    local k = ev.key
+    local item = state.browser_target
+    if not item or k == "Escape" or k == "n" then
+        state.browser_target = nil
+        state.mode = "browser"
+        return true
+    elseif k == "y" then
+        if state.browser_level == "projects" then
+            local target_p = PROJECTS_ROOT .. "/" .. item.name
+            if fs.remove(target_p, true) then
+                sd.sync_delete(item.name, true)
+                if state.project == item.name then
+                    state.doc = nil
+                    local fp, ff = find_fallback_doc()
+                    open_document(fp, ff, 0, 1)
+                end
+                refresh_browser()
+                set_status("Deleted folder", 1800)
+            else
+                set_status("Delete failed", 2200)
+            end
+        else
+            local target_p = PROJECTS_ROOT .. "/" .. state.browser_project .. "/" .. item.name
+            if fs.remove(target_p, false) then
+                sd.sync_delete(state.browser_project .. "/" .. item.name, false)
+                if state.project == state.browser_project and state.file == item.name then
+                    state.doc = nil
+                    local fp, ff = find_fallback_doc()
+                    open_document(fp, ff, 0, 1)
+                end
+                refresh_browser()
+                set_status("Deleted file", 1800)
+            else
+                set_status("Delete failed", 2200)
+            end
+        end
+        state.browser_target = nil
+        state.mode = "browser"
         return true
     end
     return false
@@ -2196,6 +2237,8 @@ local function dispatch_key(ev)
         return handle_new_item_key(ev)
     elseif state.mode == "rename_item" then
         return handle_rename_item_key(ev)
+    elseif state.mode == "confirm_delete" then
+        return handle_confirm_delete_key(ev)
     elseif state.mode == "menu" then
         return handle_menu_key(ev)
     elseif state.mode == "repl" then
@@ -2262,7 +2305,7 @@ while true do
         elseif ev.type == "key" then
             if ev.pressed then
                 dirty_ui = dispatch_key(ev) or dirty_ui
-                if REPEATABLE_KEYS[ev.key] and not ev.alt then
+                if REPEATABLE_KEYS[ev.key] and not ev.alt and state.mode ~= "confirm_delete" then
                     if held_key and held_key.key == ev.key and held_key.ctrl == ev.ctrl and held_key.shift == ev.shift then
                         held_next_ms = sys.uptime_ms() + REPEAT_INTERVAL_MS
                     else

@@ -36,7 +36,7 @@
   - Save RTC-timestamped rolling snapshots (`/sdcard/.backups/<project>/<file>.YYYYMMDD-HHMMSS.bak`, up to 20 kept) on 5-minute intervals, file switches, and pre-large-delete bursts (`>= 64` bytes).
 - [x] **USB-C Mass Storage Mode (TinyUSB MSC):**
   - Implemented `KEY+BOOT` chord, `Ctrl+U`, and `Ctrl+P` toggle to flush dirty edits, mirror to SD, save `/lfs/.state/sd_manifest.txt`, and expose `/sdcard` over TinyUSB MSC (`espressif/esp_tinyusb`).
-  - On exit (`Esc`, `Ctrl+U`, `KEY`, `KEY+BOOT`, or host eject), uninstall TinyUSB, restore USB Serial/JTAG PHY, remount `/sdcard`, and reconcile host-added, modified, and deleted folders and `.txt`/`.md` files back into `/lfs/projects/`.
+  - On exit (`Esc`, `Ctrl+U`, `KEY`, `KEY+BOOT`, or host eject), uninstall TinyUSB, restore USB Serial/JTAG PHY, remount `/sdcard`, and reconcile host-added/modified `.txt`/`.md` files back into `/lfs/projects/` (ignoring host deletions).
 - [ ] **Goal 4 Hardware QA (On-Device Verification):**
   - Test sudden power cut before the 4 s idle save and verify WAL replay recovers typed characters and cursor position on reboot.
   - Test MicroSD hot/cold mount, project mirroring, and `/sdcard/.backups/` timestamped snapshots + retention pruning on physical hardware.
