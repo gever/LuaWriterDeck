@@ -28,8 +28,20 @@
 
 static const char *TAG = "storage_sd";
 
-#define SD_MANIFEST_PATH    STORAGE_STATE_DIR "/sd_manifest.txt"
 #define COPY_CHUNK_SIZE     4096
+#define MAX_IMPORT_BYTES    (4U * 1024U * 1024U)
+#define IMPORT_LFS_HEADROOM (64U * 1024U)
+
+static const char SD_README_TEXT[] =
+    "LuaWriterDeck MicroSD Card\n"
+    "==========================\n\n"
+    "import/   Drop .txt, .md, or .lua files here from your computer,\n"
+    "          then use \"SD: Import from /sdcard/import\" in Preferences (Ctrl+P).\n"
+    "export/   Concatenated project exports created by \"SD: Export Project\".\n"
+    "mirror/   Non-destructive mirror of device projects (device -> SD).\n"
+    "backups/  Timestamped rolling backups of your edits (device -> SD).\n\n"
+    "Note: Changes made on your computer in mirror/ or backups/ are never\n"
+    "synced back to the device automatically. Use import/ to add files.\n";
 
 static sdmmc_card_t *s_card = NULL;
 static tinyusb_msc_storage_handle_t s_msc_hdl = NULL;
@@ -40,29 +52,27 @@ static volatile bool s_host_ejected = false;
 static portMUX_TYPE s_fmt_spinlock = portMUX_INITIALIZER_UNLOCKED;
 static storage_sd_format_status_t s_fmt_status = {0};
 
-static bool has_doc_extension(const char *name)
+static bool has_ext_ci(const char *name, const char *ext)
+{
+    if (name == NULL || ext == NULL) {
+        return false;
+    }
+    const char *dot = strrchr(name, '.');
+    return (dot != NULL && strcasecmp(dot, ext) == 0);
+}
+
+static bool is_importable_filename(const char *name)
 {
     if (name == NULL || name[0] == '\0' || name[0] == '.') {
         return false;
     }
-    const char *dot = strrchr(name, '.');
-    if (dot == NULL) {
+    if (strchr(name, '/') != NULL || strchr(name, '\\') != NULL) {
         return false;
     }
-    return (strcasecmp(dot, ".txt") == 0 || strcasecmp(dot, ".md") == 0);
-}
-
-static bool should_reconcile_file(const char *proj_name, const char *file_name)
-{
-    if (has_doc_extension(file_name)) {
-        return true;
+    if (has_ext_ci(name, ".tmp")) {
+        return false;
     }
-    if (proj_name != NULL && strcmp(proj_name, "_lua") == 0 &&
-        file_name != NULL && file_name[0] != '\0' && file_name[0] != '.') {
-        const char *dot = strrchr(file_name, '.');
-        return (dot != NULL && strcasecmp(dot, ".lua") == 0);
-    }
-    return false;
+    return has_ext_ci(name, ".txt") || has_ext_ci(name, ".md") || has_ext_ci(name, ".lua");
 }
 
 static bool is_valid_project_dir(const char *name)
@@ -292,8 +302,7 @@ esp_err_t storage_sd_mount(void)
     }
 
     s_sd_mounted_app = true;
-    storage_mkdir_p(STORAGE_SD_PROJECTS);
-    storage_mkdir_p(STORAGE_SD_BACKUPS);
+    storage_sd_ensure_layout();
 
     uint64_t total = 0, free_b = 0;
     if (storage_sd_info(&total, &free_b) == ESP_OK) {
@@ -637,6 +646,21 @@ esp_err_t storage_sd_info(uint64_t *total_bytes, uint64_t *free_bytes)
     return esp_vfs_fat_info(STORAGE_SD_MOUNT, total_bytes, free_bytes);
 }
 
+esp_err_t storage_sd_ensure_layout(void)
+{
+    if (!storage_sd_is_mounted()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    storage_mkdir_p(STORAGE_SD_MIRROR);
+    storage_mkdir_p(STORAGE_SD_BACKUPS);
+    storage_mkdir_p(STORAGE_SD_EXPORT);
+    storage_mkdir_p(STORAGE_SD_IMPORT);
+    if (!storage_exists(STORAGE_SD_README)) {
+        storage_write_atomic(STORAGE_SD_README, SD_README_TEXT, sizeof(SD_README_TEXT) - 1);
+    }
+    return ESP_OK;
+}
+
 /* ==================== Mirroring & Snapshots ==================== */
 
 esp_err_t storage_sd_mirror_file(const char *project, const char *filename)
@@ -652,7 +676,7 @@ esp_err_t storage_sd_mirror_file(const char *project, const char *filename)
     char dst_dir[512];
     char dst_path[768];
     snprintf(src_path, sizeof(src_path), "%.128s/%.128s/%.240s", STORAGE_PROJECTS, project, filename);
-    snprintf(dst_dir, sizeof(dst_dir), "%.128s/%.128s", STORAGE_SD_PROJECTS, project);
+    snprintf(dst_dir, sizeof(dst_dir), "%.128s/%.128s", STORAGE_SD_MIRROR, project);
     snprintf(dst_path, sizeof(dst_path), "%.300s/%.240s", dst_dir, filename);
 
     if (!storage_exists(src_path) || storage_is_dir(src_path)) {
@@ -662,6 +686,7 @@ esp_err_t storage_sd_mirror_file(const char *project, const char *filename)
         return ESP_OK;
     }
 
+    storage_sd_ensure_layout();
     esp_err_t err = storage_mkdir_p(dst_dir);
     if (err != ESP_OK) {
         return err;
@@ -684,6 +709,8 @@ esp_err_t storage_sd_mirror_all(size_t *out_copied)
         return ESP_ERR_INVALID_STATE;
     }
 
+    storage_sd_ensure_layout();
+
     DIR *pdir = opendir(STORAGE_PROJECTS);
     if (pdir == NULL) {
         return ESP_ERR_NOT_FOUND;
@@ -702,7 +729,7 @@ esp_err_t storage_sd_mirror_all(size_t *out_copied)
         }
 
         char sd_proj[512];
-        snprintf(sd_proj, sizeof(sd_proj), "%s/%s", STORAGE_SD_PROJECTS, pent->d_name);
+        snprintf(sd_proj, sizeof(sd_proj), "%s/%s", STORAGE_SD_MIRROR, pent->d_name);
         storage_mkdir_p(sd_proj);
 
         DIR *fdir = opendir(lfs_proj);
@@ -741,37 +768,6 @@ esp_err_t storage_sd_mirror_all(size_t *out_copied)
     }
     if (copied > 0) {
         ESP_LOGI(TAG, "Mirrored %u updated file(s) to MicroSD", (unsigned)copied);
-    }
-    return ESP_OK;
-}
-
-esp_err_t storage_sd_sync_rename(const char *old_rel, const char *new_rel)
-{
-    if (!storage_sd_is_mounted() || old_rel == NULL || new_rel == NULL) {
-        return ESP_OK;
-    }
-    char old_sd[512], new_sd[512];
-    snprintf(old_sd, sizeof(old_sd), "%s/%s", STORAGE_SD_PROJECTS, old_rel);
-    snprintf(new_sd, sizeof(new_sd), "%s/%s", STORAGE_SD_PROJECTS, new_rel);
-    if (storage_exists(old_sd) && (!storage_exists(new_sd) || strcasecmp(old_rel, new_rel) == 0)) {
-        storage_rename(old_sd, new_sd);
-    }
-    return ESP_OK;
-}
-
-esp_err_t storage_sd_sync_delete(const char *rel_path, bool recursive)
-{
-    if (!storage_sd_is_mounted() || rel_path == NULL) {
-        return ESP_OK;
-    }
-    char sd_path[512];
-    snprintf(sd_path, sizeof(sd_path), "%s/%s", STORAGE_SD_PROJECTS, rel_path);
-    if (storage_exists(sd_path)) {
-        if (recursive) {
-            storage_remove_recursive(sd_path);
-        } else {
-            storage_remove(sd_path);
-        }
     }
     return ESP_OK;
 }
@@ -950,230 +946,389 @@ esp_err_t storage_sd_snapshot_data(const char *project, const char *filename,
     return err;
 }
 
-/* ==================== Manifest & Reconciliation ==================== */
+/* ==================== Export & Import ==================== */
 
-typedef struct {
-    char rel_path[256];
-    uint32_t size;
-    uint32_t crc;
-} manifest_entry_t;
-
-esp_err_t storage_write_manifest(const char *projects_root, const char *manifest_path)
+static void sanitize_token(const char *src, char *dst, size_t cap, const char *fallback)
 {
-    if (projects_root == NULL || manifest_path == NULL) {
+    size_t j = 0;
+    if (src != NULL) {
+        for (size_t i = 0; src[i] != '\0' && j + 1 < cap; i++) {
+            unsigned char c = (unsigned char)src[i];
+            if (isalnum(c) || c == '_' || c == '-' || c == '.') {
+                dst[j++] = (char)c;
+            } else if (c == ' ') {
+                dst[j++] = '_';
+            }
+        }
+    }
+    if (j == 0 && fallback != NULL) {
+        strlcpy(dst, fallback, cap);
+    } else {
+        dst[j] = '\0';
+    }
+}
+
+static void sanitize_import_filename(const char *src, char *dst, size_t cap, bool *out_is_lua)
+{
+    if (out_is_lua != NULL) {
+        *out_is_lua = false;
+    }
+    const char *dot = (src != NULL) ? strrchr(src, '.') : NULL;
+    char ext[8] = ".txt";
+    size_t stem_len = (src != NULL) ? strlen(src) : 0;
+    if (dot != NULL) {
+        stem_len = (size_t)(dot - src);
+        if (strcasecmp(dot, ".md") == 0) {
+            strlcpy(ext, ".md", sizeof(ext));
+        } else if (strcasecmp(dot, ".lua") == 0) {
+            strlcpy(ext, ".lua", sizeof(ext));
+            if (out_is_lua != NULL) {
+                *out_is_lua = true;
+            }
+        }
+    }
+
+    char stem[64];
+    size_t j = 0;
+    for (size_t i = 0; i < stem_len && j + 1 < sizeof(stem); i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (isalnum(c) || c == '_' || c == '-' || c == '.') {
+            stem[j++] = (char)c;
+        } else if (c == ' ') {
+            stem[j++] = '_';
+        }
+    }
+    while (j > 0 && stem[j - 1] == '.') {
+        j--;
+    }
+    stem[j] = '\0';
+    if (j == 0 || stem[0] == '.') {
+        strlcpy(stem, "imported", sizeof(stem));
+    }
+
+    size_t max_stem = (cap > strlen(ext) + 1) ? (cap - strlen(ext) - 1) : 1;
+    if (strlen(stem) > max_stem) {
+        stem[max_stem] = '\0';
+    }
+    snprintf(dst, cap, "%s%s", stem, ext);
+}
+
+esp_err_t storage_sd_export_project(const char *project, const char *timestamp_str,
+                                    char *out_filename, size_t out_cap)
+{
+    if (out_filename != NULL && out_cap > 0) {
+        out_filename[0] = '\0';
+    }
+    if (!storage_sd_is_mounted()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (project == NULL || !is_valid_project_dir(project) || strcmp(project, "_lua") == 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    char tmp_path[272];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", manifest_path);
+    storage_sd_ensure_layout();
+
+    char lfs_proj[512];
+    snprintf(lfs_proj, sizeof(lfs_proj), "%s/%s", STORAGE_PROJECTS, project);
+    if (!storage_is_dir(lfs_proj)) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    storage_dir_entry_t *entries = NULL;
+    size_t count = 0;
+    esp_err_t err = storage_list_dir(lfs_proj, &entries, &count);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    size_t file_count = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (!entries[i].is_dir && entries[i].name[0] != '.') {
+            file_count++;
+        }
+    }
+    if (file_count == 0) {
+        storage_free_dir_list(entries);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    char clean_proj[64];
+    char clean_ts[40];
+    sanitize_token(project, clean_proj, sizeof(clean_proj), "project");
+    sanitize_token(timestamp_str, clean_ts, sizeof(clean_ts), "export");
+
+    char exp_name[128];
+    snprintf(exp_name, sizeof(exp_name), "%.56s_%.32s.txt", clean_proj, clean_ts);
+
+    char dst_path[512];
+    char tmp_path[528];
+    snprintf(dst_path, sizeof(dst_path), "%s/%s", STORAGE_SD_EXPORT, exp_name);
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+
     FILE *out = fopen(tmp_path, "wb");
     if (out == NULL) {
+        storage_free_dir_list(entries);
         return ESP_FAIL;
     }
 
-    DIR *pdir = opendir(projects_root);
-    if (pdir != NULL) {
-        struct dirent *pent;
-        while ((pent = readdir(pdir)) != NULL) {
-            if (!is_valid_project_dir(pent->d_name)) {
-                continue;
-            }
-            char proj_dir[512];
-            snprintf(proj_dir, sizeof(proj_dir), "%s/%s", projects_root, pent->d_name);
-            if (!storage_is_dir(proj_dir)) {
-                continue;
-            }
-            DIR *fdir = opendir(proj_dir);
-            if (fdir == NULL) {
-                continue;
-            }
-            struct dirent *fent;
-            while ((fent = readdir(fdir)) != NULL) {
-                if (!should_reconcile_file(pent->d_name, fent->d_name)) {
-                    continue;
-                }
-                char fpath[768];
-                snprintf(fpath, sizeof(fpath), "%.300s/%.255s", proj_dir, fent->d_name);
-                if (storage_is_dir(fpath)) {
-                    continue;
-                }
-                uint32_t crc = 0;
-                size_t sz = 0;
-                if (storage_file_crc32(fpath, &crc, &sz) == ESP_OK) {
-                    fprintf(out, "%s/%s\t%u\t%08x\n",
-                            pent->d_name, fent->d_name, (unsigned)sz, (unsigned)crc);
-                }
-            }
-            closedir(fdir);
-        }
-        closedir(pdir);
-    }
-
-    if (fflush(out) != 0 || fsync(fileno(out)) != 0) {
+    uint8_t *buf = (uint8_t *)malloc(COPY_CHUNK_SIZE);
+    if (buf == NULL) {
         fclose(out);
         unlink(tmp_path);
-        return ESP_FAIL;
+        storage_free_dir_list(entries);
+        return ESP_ERR_NO_MEM;
+    }
+
+    size_t idx = 0;
+    for (size_t i = 0; i < count && err == ESP_OK; i++) {
+        if (entries[i].is_dir || entries[i].name[0] == '.') {
+            continue;
+        }
+        char src_path[768];
+        snprintf(src_path, sizeof(src_path), "%.300s/%.255s", lfs_proj, entries[i].name);
+
+        if (file_count > 1) {
+            if (idx > 0) {
+                if (fprintf(out, "\n\n") < 0) {
+                    err = ESP_FAIL;
+                    break;
+                }
+            }
+            if (fprintf(out, "=== %s ===\n\n", entries[i].name) < 0) {
+                err = ESP_FAIL;
+                break;
+            }
+        }
+
+        FILE *in = fopen(src_path, "rb");
+        if (in == NULL) {
+            err = ESP_FAIL;
+            break;
+        }
+
+        int last_byte = '\n';
+        bool any_bytes = false;
+        while (true) {
+            size_t r = fread(buf, 1, COPY_CHUNK_SIZE, in);
+            if (r > 0) {
+                any_bytes = true;
+                last_byte = buf[r - 1];
+                if (fwrite(buf, 1, r, out) != r) {
+                    err = ESP_FAIL;
+                    break;
+                }
+            }
+            if (r < COPY_CHUNK_SIZE) {
+                if (ferror(in)) {
+                    err = ESP_FAIL;
+                }
+                break;
+            }
+        }
+        fclose(in);
+
+        if (err == ESP_OK && file_count > 1 && any_bytes && last_byte != '\n') {
+            if (fputc('\n', out) == EOF) {
+                err = ESP_FAIL;
+            }
+        }
+        idx++;
+    }
+
+    free(buf);
+    storage_free_dir_list(entries);
+
+    if (err == ESP_OK && (fflush(out) != 0 || fsync(fileno(out)) != 0)) {
+        err = ESP_FAIL;
     }
     fclose(out);
-    if (rename(tmp_path, manifest_path) != 0) {
+
+    if (err != ESP_OK) {
         unlink(tmp_path);
-        return ESP_FAIL;
+        return err;
+    }
+
+    if (rename(tmp_path, dst_path) != 0) {
+        if (!(errno == EEXIST && unlink(dst_path) == 0 && rename(tmp_path, dst_path) == 0)) {
+            unlink(tmp_path);
+            return ESP_FAIL;
+        }
+    }
+
+    if (out_filename != NULL && out_cap > 0) {
+        strlcpy(out_filename, exp_name, out_cap);
+    }
+    ESP_LOGI(TAG, "Exported %s (%u files) -> %s", project, (unsigned)file_count, dst_path);
+    return ESP_OK;
+}
+
+esp_err_t storage_sd_list_import(storage_dir_entry_t **out_entries, size_t *out_count, size_t *out_skipped)
+{
+    if (out_entries != NULL) *out_entries = NULL;
+    if (out_count != NULL) *out_count = 0;
+    if (out_skipped != NULL) *out_skipped = 0;
+    if (out_entries == NULL || out_count == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!storage_sd_is_mounted()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    storage_sd_ensure_layout();
+
+    storage_dir_entry_t *raw = NULL;
+    size_t raw_count = 0;
+    esp_err_t err = storage_list_dir(STORAGE_SD_IMPORT, &raw, &raw_count);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    size_t keep = 0;
+    size_t skipped = 0;
+    for (size_t i = 0; i < raw_count; i++) {
+        if (!raw[i].is_dir && is_importable_filename(raw[i].name)) {
+            if (keep != i) {
+                raw[keep] = raw[i];
+            }
+            keep++;
+        } else if (!(raw[i].is_dir && strcasecmp(raw[i].name, "imported") == 0) &&
+                   raw[i].name[0] != '.') {
+            skipped++;
+        }
+    }
+
+    if (keep == 0) {
+        storage_free_dir_list(raw);
+        raw = NULL;
+    }
+
+    *out_entries = raw;
+    *out_count = keep;
+    if (out_skipped != NULL) {
+        *out_skipped = skipped;
     }
     return ESP_OK;
 }
 
-static manifest_entry_t *load_manifest(const char *manifest_path, size_t *out_count)
+esp_err_t storage_sd_import_file(const char *sd_filename, const char *target_project,
+                                 storage_sd_import_mode_t collision_mode,
+                                 char *out_proj, size_t out_proj_cap,
+                                 char *out_dest_name, size_t out_name_cap)
 {
-    *out_count = 0;
-    FILE *f = fopen(manifest_path, "rb");
-    if (f == NULL) {
-        return NULL;
+    if (out_proj != NULL && out_proj_cap > 0) out_proj[0] = '\0';
+    if (out_dest_name != NULL && out_name_cap > 0) out_dest_name[0] = '\0';
+
+    if (!storage_sd_is_mounted()) {
+        return ESP_ERR_INVALID_STATE;
     }
-
-    size_t cap = 32;
-    size_t count = 0;
-    manifest_entry_t *arr = (manifest_entry_t *)malloc(cap * sizeof(manifest_entry_t));
-    if (arr == NULL) {
-        fclose(f);
-        return NULL;
-    }
-
-    char line[320];
-    while (fgets(line, sizeof(line), f) != NULL) {
-        char *tab1 = strchr(line, '\t');
-        if (tab1 == NULL) continue;
-        *tab1 = '\0';
-        char *tab2 = strchr(tab1 + 1, '\t');
-        if (tab2 == NULL) continue;
-        *tab2 = '\0';
-
-        if (count >= cap) {
-            cap *= 2;
-            manifest_entry_t *next = (manifest_entry_t *)realloc(arr, cap * sizeof(manifest_entry_t));
-            if (next == NULL) break;
-            arr = next;
-        }
-        manifest_entry_t *e = &arr[count++];
-        snprintf(e->rel_path, sizeof(e->rel_path), "%.255s", line);
-        e->size = (uint32_t)strtoul(tab1 + 1, NULL, 10);
-        e->crc = (uint32_t)strtoul(tab2 + 1, NULL, 16);
-    }
-
-    fclose(f);
-    *out_count = count;
-    return arr;
-}
-
-static const manifest_entry_t *find_manifest_entry(const manifest_entry_t *arr, size_t count, const char *rel)
-{
-    for (size_t i = 0; i < count; i++) {
-        if (strcmp(arr[i].rel_path, rel) == 0) {
-            return &arr[i];
-        }
-    }
-    return NULL;
-}
-
-esp_err_t storage_reconcile_trees(const char *sd_projects_root,
-                                  const char *lfs_projects_root,
-                                  const char *manifest_path,
-                                  const char *active_rel_path,
-                                  size_t *out_updated, size_t *out_added,
-                                  bool *out_active_changed)
-{
-    if (out_updated) *out_updated = 0;
-    if (out_added) *out_added = 0;
-    if (out_active_changed) *out_active_changed = false;
-
-    if (sd_projects_root == NULL || lfs_projects_root == NULL || manifest_path == NULL) {
+    if (!is_importable_filename(sd_filename)) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    size_t man_count = 0;
-    manifest_entry_t *man = load_manifest(manifest_path, &man_count);
+    storage_sd_ensure_layout();
 
-    DIR *pdir = opendir(sd_projects_root);
-    if (pdir == NULL) {
-        free(man);
+    char src_path[512];
+    snprintf(src_path, sizeof(src_path), "%s/%.255s", STORAGE_SD_IMPORT, sd_filename);
+
+    struct stat st = {0};
+    if (stat(src_path, &st) != 0 || S_ISDIR(st.st_mode)) {
         return ESP_ERR_NOT_FOUND;
     }
-
-    size_t updated = 0;
-    size_t added = 0;
-    bool active_changed = false;
-
-    struct dirent *pent;
-    while ((pent = readdir(pdir)) != NULL) {
-        if (!is_valid_project_dir(pent->d_name)) {
-            continue;
-        }
-        char sd_proj[512];
-        snprintf(sd_proj, sizeof(sd_proj), "%s/%s", sd_projects_root, pent->d_name);
-        if (!storage_is_dir(sd_proj)) {
-            continue;
-        }
-
-        DIR *fdir = opendir(sd_proj);
-        if (fdir == NULL) {
-            continue;
-        }
-        struct dirent *fent;
-        while ((fent = readdir(fdir)) != NULL) {
-            if (!should_reconcile_file(pent->d_name, fent->d_name)) {
-                continue;
-            }
-            char sd_file[768];
-            snprintf(sd_file, sizeof(sd_file), "%.300s/%.255s", sd_proj, fent->d_name);
-            if (storage_is_dir(sd_file)) {
-                continue;
-            }
-
-            char rel[256];
-            snprintf(rel, sizeof(rel), "%.120s/%.120s", pent->d_name, fent->d_name);
-
-            uint32_t sd_crc = 0;
-            size_t sd_sz = 0;
-            if (storage_file_crc32(sd_file, &sd_crc, &sd_sz) != ESP_OK) {
-                continue;
-            }
-
-            const manifest_entry_t *old = find_manifest_entry(man, man_count, rel);
-            if (old != NULL && old->size == (uint32_t)sd_sz && old->crc == sd_crc) {
-                continue; /* Unchanged on host since MSC enter */
-            }
-
-            char lfs_proj[512], lfs_file[768];
-            snprintf(lfs_proj, sizeof(lfs_proj), "%.240s/%.255s", lfs_projects_root, pent->d_name);
-            snprintf(lfs_file, sizeof(lfs_file), "%.300s/%.255s", lfs_proj, fent->d_name);
-
-            bool existed_on_lfs = storage_exists(lfs_file);
-            if (existed_on_lfs && !files_differ(sd_file, lfs_file)) {
-                continue;
-            }
-
-            storage_mkdir_p(lfs_proj);
-            if (copy_file_atomic(sd_file, lfs_file) == ESP_OK) {
-                if (existed_on_lfs) {
-                    updated++;
-                } else {
-                    added++;
-                }
-                if (active_rel_path != NULL && strcmp(active_rel_path, rel) == 0) {
-                    active_changed = true;
-                }
-            }
-        }
-        closedir(fdir);
+    if ((uint64_t)st.st_size > MAX_IMPORT_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
     }
-    closedir(pdir);
-    free(man);
 
-    if (out_updated) *out_updated = updated;
-    if (out_added) *out_added = added;
-    if (out_active_changed) *out_active_changed = active_changed;
+    size_t lfs_total = 0, lfs_used = 0;
+    if (storage_fs_info(&lfs_total, &lfs_used) == ESP_OK) {
+        size_t lfs_free = (lfs_total > lfs_used) ? (lfs_total - lfs_used) : 0;
+        if ((size_t)st.st_size + IMPORT_LFS_HEADROOM > lfs_free) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
 
-    ESP_LOGI(TAG, "USB reconciliation complete: %u updated, %u added (deletions ignored)",
-             (unsigned)updated, (unsigned)added);
+    bool is_lua = false;
+    char base_name[68];
+    sanitize_import_filename(sd_filename, base_name, sizeof(base_name), &is_lua);
+
+    char proj[64];
+    if (is_lua) {
+        strlcpy(proj, "_lua", sizeof(proj));
+    } else if (target_project != NULL && is_valid_project_dir(target_project) &&
+               strcmp(target_project, "_lua") != 0) {
+        sanitize_token(target_project, proj, sizeof(proj), "Imported");
+    } else {
+        strlcpy(proj, "Imported", sizeof(proj));
+    }
+
+    char lfs_proj[256];
+    snprintf(lfs_proj, sizeof(lfs_proj), "%s/%s", STORAGE_PROJECTS, proj);
+
+    char dest_name[80];
+    strlcpy(dest_name, base_name, sizeof(dest_name));
+
+    char dst_path[512];
+    snprintf(dst_path, sizeof(dst_path), "%s/%s", lfs_proj, dest_name);
+
+    if (storage_exists(dst_path)) {
+        if (collision_mode == STORAGE_SD_IMPORT_FAIL_IF_EXISTS) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        if (collision_mode == STORAGE_SD_IMPORT_KEEP_BOTH) {
+            const char *dot = strrchr(base_name, '.');
+            const char *ext = dot ? dot : ".txt";
+            size_t stem_len = dot ? (size_t)(dot - base_name) : strlen(base_name);
+            char stem[64];
+            if (stem_len >= sizeof(stem)) stem_len = sizeof(stem) - 1;
+            memcpy(stem, base_name, stem_len);
+            stem[stem_len] = '\0';
+
+            bool found_slot = false;
+            for (int n = 1; n < 1000; n++) {
+                snprintf(dest_name, sizeof(dest_name), "%.48s_%d%s", stem, n, ext);
+                snprintf(dst_path, sizeof(dst_path), "%s/%s", lfs_proj, dest_name);
+                if (!storage_exists(dst_path)) {
+                    found_slot = true;
+                    break;
+                }
+            }
+            if (!found_slot) {
+                return ESP_FAIL;
+            }
+        }
+    }
+
+    esp_err_t err = storage_mkdir_p(lfs_proj);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = copy_file_atomic(src_path, dst_path);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    /* Move imported file out of /sdcard/import/ into /sdcard/import/imported/ */
+    if (storage_mkdir_p(STORAGE_SD_IMPORTED) == ESP_OK) {
+        char archived_path[528];
+        snprintf(archived_path, sizeof(archived_path), "%s/%.255s", STORAGE_SD_IMPORTED, sd_filename);
+        if (rename(src_path, archived_path) != 0 && errno == EEXIST) {
+            unlink(archived_path);
+            rename(src_path, archived_path);
+        }
+    }
+
+    storage_sd_mirror_file(proj, dest_name);
+
+    if (out_proj != NULL && out_proj_cap > 0) {
+        strlcpy(out_proj, proj, out_proj_cap);
+    }
+    if (out_dest_name != NULL && out_name_cap > 0) {
+        strlcpy(out_dest_name, dest_name, out_name_cap);
+    }
+    ESP_LOGI(TAG, "Imported %s -> %s/%s", sd_filename, proj, dest_name);
     return ESP_OK;
 }
 
@@ -1191,8 +1346,7 @@ esp_err_t storage_usb_msc_enter(void)
         }
     }
 
-    /* Record pre-USB manifest for host-change reconciliation */
-    storage_write_manifest(STORAGE_SD_PROJECTS, SD_MANIFEST_PATH);
+    storage_sd_ensure_layout();
 
     /* Unmount /sdcard from VFS before exposing block device to USB host */
     esp_err_t err = tinyusb_msc_set_storage_mount_point(s_msc_hdl, TINYUSB_MSC_STORAGE_MOUNT_USB);
@@ -1217,14 +1371,8 @@ esp_err_t storage_usb_msc_enter(void)
     return ESP_OK;
 }
 
-esp_err_t storage_usb_msc_exit(const char *active_rel_path,
-                               size_t *out_updated, size_t *out_added,
-                               bool *out_active_changed)
+esp_err_t storage_usb_msc_exit(void)
 {
-    if (out_updated) *out_updated = 0;
-    if (out_added) *out_added = 0;
-    if (out_active_changed) *out_active_changed = false;
-
     if (!s_usb_msc_active) {
         return ESP_OK;
     }
@@ -1250,10 +1398,7 @@ esp_err_t storage_usb_msc_exit(const char *active_rel_path,
     }
 
     if (s_sd_mounted_app) {
-        storage_reconcile_trees(STORAGE_SD_PROJECTS, STORAGE_PROJECTS,
-                                SD_MANIFEST_PATH, active_rel_path,
-                                out_updated, out_added, out_active_changed);
-        storage_mkdir_p(STORAGE_SD_BACKUPS);
+        storage_sd_ensure_layout();
     }
 
     ESP_LOGI(TAG, "Exited USB-C Mass Storage mode");

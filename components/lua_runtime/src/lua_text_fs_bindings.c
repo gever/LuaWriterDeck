@@ -535,20 +535,85 @@ static int l_sd_mirror_all(lua_State *L)
     return 1;
 }
 
-static int l_sd_sync_rename(lua_State *L)
+static int l_sd_export_project(lua_State *L)
 {
-    const char *old_rel = luaL_checkstring(L, 1);
-    const char *new_rel = luaL_checkstring(L, 2);
-    lua_pushboolean(L, storage_sd_sync_rename(old_rel, new_rel) == ESP_OK);
+    const char *project = luaL_checkstring(L, 1);
+    const char *ts = luaL_checkstring(L, 2);
+    char out_name[128] = {0};
+    esp_err_t err = storage_sd_export_project(project, ts, out_name, sizeof(out_name));
+    if (err != ESP_OK) {
+        lua_pushnil(L);
+        lua_pushstring(L, (err == ESP_ERR_NOT_FOUND) ? "No text files in project" : esp_err_to_name(err));
+        return 2;
+    }
+    lua_pushstring(L, out_name);
     return 1;
 }
 
-static int l_sd_sync_delete(lua_State *L)
+static int l_sd_list_import(lua_State *L)
 {
-    const char *rel = luaL_checkstring(L, 1);
-    bool recursive = lua_toboolean(L, 2);
-    lua_pushboolean(L, storage_sd_sync_delete(rel, recursive) == ESP_OK);
+    storage_dir_entry_t *entries = NULL;
+    size_t count = 0;
+    size_t skipped = 0;
+    esp_err_t err = storage_sd_list_import(&entries, &count, &skipped);
+    if (err != ESP_OK) {
+        lua_pushnil(L);
+        lua_pushstring(L, esp_err_to_name(err));
+        return 2;
+    }
+    lua_createtable(L, 0, 2);
+    lua_createtable(L, (int)count, 0);
+    for (size_t i = 0; i < count; i++) {
+        lua_createtable(L, 0, 2);
+        lua_pushstring(L, entries[i].name);
+        lua_setfield(L, -2, "name");
+        lua_pushinteger(L, (lua_Integer)entries[i].size);
+        lua_setfield(L, -2, "size");
+        lua_rawseti(L, -2, (lua_Integer)(i + 1));
+    }
+    storage_free_dir_list(entries);
+    lua_setfield(L, -2, "files");
+    lua_pushinteger(L, (lua_Integer)skipped);
+    lua_setfield(L, -2, "skipped");
     return 1;
+}
+
+static int l_sd_import_file(lua_State *L)
+{
+    const char *sd_filename = luaL_checkstring(L, 1);
+    const char *target_proj = luaL_optstring(L, 2, NULL);
+    int mode = (int)luaL_optinteger(L, 3, STORAGE_SD_IMPORT_FAIL_IF_EXISTS);
+
+    char out_proj[64] = {0};
+    char out_name[80] = {0};
+    esp_err_t err = storage_sd_import_file(sd_filename, target_proj, (storage_sd_import_mode_t)mode,
+                                           out_proj, sizeof(out_proj), out_name, sizeof(out_name));
+    if (err == ESP_OK) {
+        lua_pushboolean(L, 1);
+        lua_pushstring(L, out_proj);
+        lua_pushstring(L, out_name);
+        return 3;
+    }
+
+    const char *code = "error";
+    const char *msg = esp_err_to_name(err);
+    if (err == ESP_ERR_INVALID_RESPONSE) {
+        code = "exists";
+        msg = "File already exists";
+    } else if (err == ESP_ERR_INVALID_SIZE) {
+        code = "too_large";
+        msg = "File exceeds 4 MB limit";
+    } else if (err == ESP_ERR_NO_MEM) {
+        code = "no_space";
+        msg = "Not enough flash space";
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        code = "not_mounted";
+        msg = "SD card not mounted";
+    }
+    lua_pushboolean(L, 0);
+    lua_pushstring(L, code);
+    lua_pushstring(L, msg);
+    return 3;
 }
 
 static int l_sd_snapshot_file(lua_State *L)
@@ -591,8 +656,9 @@ static const luaL_Reg sd_lib[] = {
     {"info", l_sd_info},
     {"mirror_file", l_sd_mirror_file},
     {"mirror_all", l_sd_mirror_all},
-    {"sync_rename", l_sd_sync_rename},
-    {"sync_delete", l_sd_sync_delete},
+    {"export_project", l_sd_export_project},
+    {"list_import", l_sd_list_import},
+    {"import_file", l_sd_import_file},
     {"snapshot_file", l_sd_snapshot_file},
     {"snapshot_doc", l_sd_snapshot_doc},
     {NULL, NULL},
@@ -614,15 +680,9 @@ static int l_usb_msc_enter(lua_State *L)
 
 static int l_usb_msc_exit(lua_State *L)
 {
-    const char *active_rel = luaL_optstring(L, 1, NULL);
-    size_t updated = 0, added = 0;
-    bool active_changed = false;
-    esp_err_t err = storage_usb_msc_exit(active_rel, &updated, &added, &active_changed);
+    esp_err_t err = storage_usb_msc_exit();
     lua_pushboolean(L, err == ESP_OK);
-    lua_pushinteger(L, (lua_Integer)updated);
-    lua_pushinteger(L, (lua_Integer)added);
-    lua_pushboolean(L, active_changed);
-    return 4;
+    return 1;
 }
 
 static int l_usb_msc_active(lua_State *L)

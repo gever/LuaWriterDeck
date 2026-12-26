@@ -37,7 +37,7 @@ local state = {
     dark_mode = false,
     doc = nil,
 
-    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "sd_format_confirm" | "sd_format_countdown" | "sd_format_progress" | "usb_msc" | "repl"
+    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "sd_import_collision" | "sd_format_confirm" | "sd_format_countdown" | "sd_format_progress" | "usb_msc" | "repl"
     status_msg = nil,
     status_until = 0,
     last_edit_ms = 0,
@@ -79,6 +79,10 @@ local state = {
     sd_format_creep_ms = 0,
     sd_format_start_ms = 0,
     sd_format_stage = "",
+
+    -- SD Import state
+    sd_import_file = nil,
+    sd_import_proj = nil,
 
     -- REPL state
     repl = {
@@ -285,8 +289,7 @@ end
 local function exit_usb_drive_mode()
     if not usb.msc_active() and state.mode ~= "usb_msc" then return false end
     local was_menu = (state.mode == "menu")
-    local rel = (state.project and state.file) and (state.project .. "/" .. state.file) or nil
-    local ok, upd, add, active_chg = usb.msc_exit(rel)
+    local ok = usb.msc_exit()
     if not was_menu or state.menu_return_mode == "usb_msc" then
         if state.doc then
             state.mode = "edit"
@@ -298,14 +301,8 @@ local function exit_usb_drive_mode()
         end
     end
     state.menu_return_mode = state.doc and "edit" or "browser"
-    if active_chg and state.project and state.file then
-        state.doc = nil
-        open_document(state.project, state.file, state.cursor, state.top_line)
-    end
     if not ok then
         set_status("SD remount err", 3000)
-    elseif (upd or 0) > 0 or (add or 0) > 0 then
-        set_status(string.format("USB Sync: %d upd, %d new", upd or 0, add or 0), 3000)
     else
         set_status("USB Drive exited", 2000)
     end
@@ -584,11 +581,6 @@ local function repl_init_env()
             d_path = (d_path == "/" and "" or d_path) .. "/" .. repl_basename(s_path)
         end
         if fs.rename(s_path, d_path) then
-            local o_rel = s_path:match("^/lfs/projects/(.+)$")
-            local n_rel = d_path:match("^/lfs/projects/(.+)$")
-            if o_rel and n_rel then
-                sd.sync_rename(o_rel, n_rel)
-            end
             repl_log("moved -> " .. d_path)
             return true
         end
@@ -610,8 +602,6 @@ local function repl_init_env()
             return false
         end
         if fs.remove(target, rec == true) then
-            local rel = target:match("^/lfs/projects/(.+)$")
-            if rel then sd.sync_delete(rel, rec == true) end
             repl_log("removed: " .. target)
             return true
         end
@@ -1066,13 +1056,31 @@ local function build_menu_root()
     }
     if msc_on then
         items[#items + 1] = {
-            label = "  USB-C Drive Mode: Exit & Sync",
+            label = "  USB-C Drive Mode: Exit",
             action = "usb_msc_exit",
         }
     else
         items[#items + 1] = {
             label = "  USB-C Drive Mode (SD Card)",
             action = "usb_msc",
+        }
+        if state.project then
+            items[#items + 1] = {
+                label = "  SD: Export [" .. state.project .. "]",
+                action = "sd_export",
+                value = state.project,
+            }
+        else
+            items[#items + 1] = {
+                label = "  SD: Export Project...",
+                action = "submenu",
+                value = "sd_export_proj",
+            }
+        end
+        items[#items + 1] = {
+            label = "  SD: Import from /sdcard/import...",
+            action = "submenu",
+            value = "sd_import",
         }
         if sd.mounted() then
             items[#items + 1] = {
@@ -1143,10 +1151,64 @@ local function build_menu_sd_format()
     return "Format SD Card", items, 1
 end
 
+local function build_menu_sd_export_proj()
+    local items = {
+        { label = ".. (Back)", action = "back" },
+    }
+    for _, ent in ipairs(fs.list(PROJECTS_ROOT)) do
+        if ent.is_dir and ent.name ~= "_lua" then
+            items[#items + 1] = {
+                label = "  Export: " .. ent.name,
+                action = "sd_export",
+                value = ent.name,
+            }
+        end
+    end
+    if #items == 1 then
+        items[#items + 1] = { label = "  (No project folders)", action = "noop" }
+    end
+    return "Export Project to SD", items, 1
+end
+
+local function build_menu_sd_import()
+    local items = {
+        { label = ".. (Back)", action = "back" },
+    }
+    if not sd.mounted() then
+        sd.mount()
+    end
+    local res, err = sd.list_import()
+    if not res then
+        items[#items + 1] = { label = "  (No MicroSD card mounted)", action = "noop" }
+        return "Import to " .. (state.project or "Imported"), items, 1
+    end
+    if #res.files == 0 then
+        items[#items + 1] = { label = "  (/sdcard/import is empty)", action = "noop" }
+    else
+        for _, f in ipairs(res.files) do
+            local kb = math.max(1, math.floor((f.size + 1023) / 1024))
+            items[#items + 1] = {
+                label = string.format("  %s (%dK)", f.name, kb),
+                action = "sd_import_pick",
+                value = f.name,
+            }
+        end
+    end
+    if (res.skipped or 0) > 0 then
+        items[#items + 1] = {
+            label = string.format("  [%d unsupported item(s) skipped]", res.skipped),
+            action = "noop",
+        }
+    end
+    return "Import to " .. (state.project or "Imported"), items, 1
+end
+
 local MENU_PAGES = {
     root = build_menu_root,
     fonts = build_menu_fonts,
     sd_format = build_menu_sd_format,
+    sd_export_proj = build_menu_sd_export_proj,
+    sd_import = build_menu_sd_import,
 }
 
 local function load_menu_page(page_id, keep_idx, keep_top)
@@ -1380,6 +1442,8 @@ local function draw_status_bars(total_lines, cur_line)
         left_ftr = (w >= 360) and "Enter ^N=New Esc" or "^N=New Esc"
     elseif state.mode == "menu" then
         left_ftr = "Enter=Select Esc=Back"
+    elseif state.mode == "sd_import_collision" then
+        left_ftr = (w >= 360) and "O=Overwrite K=Keep Both Esc=Cancel" or "O=Over K=Keep Esc"
     elseif state.mode == "sd_format_confirm" then
         left_ftr = (w >= 360) and "Y/Enter=Confirm E=Erase N/Esc=Cancel" or "Enter=Go E=Erase Esc=Back"
     elseif state.mode == "sd_format_countdown" then
@@ -1529,6 +1593,26 @@ local function draw_editor()
         state.menu_top = draw_list_overlay(state.menu_title or "Preferences", state.menu_items, state.menu_idx, state.menu_top)
         display.flush()
         return
+    elseif state.mode == "sd_import_collision" then
+        draw_status_bars(1, 1)
+        local w = display.width()
+        display.set_font("mono-16")
+        local y = HEADER_H + 14
+        display.text(PAD_X, y, "File Already Exists", fg)
+        display.hline(PAD_X, y + 18, w - PAD_X * 2, fg)
+        y = y + 28
+        local target_dir = (state.sd_import_file and state.sd_import_file:lower():match("%.lua$"))
+            and "_lua" or (state.sd_import_proj or "Imported")
+        local target_str = target_dir .. "/" .. (state.sd_import_file or "")
+        display.text(PAD_X, y, truncate_to_width("File: " .. target_str, w - PAD_X * 2), fg)
+        y = y + 26
+        display.text(PAD_X, y, truncate_to_width("O   : Overwrite existing file", w - PAD_X * 2), fg)
+        y = y + 20
+        display.text(PAD_X, y, truncate_to_width("K   : Keep both (auto-rename)", w - PAD_X * 2), fg)
+        y = y + 20
+        display.text(PAD_X, y, truncate_to_width("Esc : Cancel", w - PAD_X * 2), fg)
+        display.flush()
+        return
     elseif state.mode == "sd_format_confirm" then
         draw_status_bars(1, 1)
         local w = display.width()
@@ -1637,7 +1721,7 @@ local function draw_editor()
         y = y + 22
         display.text(PAD_X, y, truncate_to_width("Eject safely on PC, or press", w - PAD_X * 2), fg)
         y = y + 20
-        display.text(PAD_X, y, truncate_to_width("Esc / Ctrl+U / KEY to sync & exit.", w - PAD_X * 2), fg)
+        display.text(PAD_X, y, truncate_to_width("Esc / Ctrl+U / KEY to exit.", w - PAD_X * 2), fg)
         display.flush()
         return
     end
@@ -2022,7 +2106,6 @@ local function handle_rename_item_key(ev)
                 if name == "_lua" or fs.exists(new_p) then
                     set_status(name == "_lua" and "Reserved name" or "Folder already exists", 2200)
                 elseif fs.rename(old_p, new_p) then
-                    sd.sync_rename(item.name, name)
                     if state.project == item.name then
                         state.project = name
                         state.path = new_p .. "/" .. state.file
@@ -2045,8 +2128,6 @@ local function handle_rename_item_key(ev)
                 if fs.exists(new_p) then
                     set_status("File already exists", 2200)
                 elseif fs.rename(old_p, new_p) then
-                    sd.sync_rename(state.browser_project .. "/" .. item.name,
-                                   state.browser_project .. "/" .. name)
                     if state.project == state.browser_project and state.file == item.name then
                         state.file = name
                         state.path = new_p
@@ -2081,7 +2162,6 @@ local function handle_confirm_delete_key(ev)
         if state.browser_level == "projects" then
             local target_p = PROJECTS_ROOT .. "/" .. item.name
             if fs.remove(target_p, true) then
-                sd.sync_delete(item.name, true)
                 if state.project == item.name then
                     state.doc = nil
                     local fp, ff = find_fallback_doc()
@@ -2095,7 +2175,6 @@ local function handle_confirm_delete_key(ev)
         else
             local target_p = PROJECTS_ROOT .. "/" .. state.browser_project .. "/" .. item.name
             if fs.remove(target_p, false) then
-                sd.sync_delete(state.browser_project .. "/" .. item.name, false)
                 if state.project == state.browser_project and state.file == item.name then
                     state.doc = nil
                     local fp, ff = find_fallback_doc()
@@ -2217,6 +2296,45 @@ local function handle_menu_key(ev)
         elseif item.action == "usb_msc_exit" then
             exit_usb_drive_mode()
             close_menu("edit")
+        elseif item.action == "sd_export" then
+            if not sd.mounted() and not sd.mount() then
+                set_status("No MicroSD card", 2200)
+                return true
+            end
+            local proj = item.value or state.project
+            if not proj then
+                set_status("No project selected", 2200)
+                return true
+            end
+            if state.doc and state.doc:dirty() and proj == state.project then
+                save_current_doc(true, true)
+            end
+            local exp_name, err = sd.export_project(proj, rtc_timestamp_str())
+            if exp_name then
+                close_menu(ret_mode)
+                set_status("Exported: " .. exp_name, 3000)
+            else
+                set_status("Export err: " .. tostring(err), 2500)
+            end
+        elseif item.action == "sd_import_pick" then
+            local fname = item.value
+            local target_proj = state.project or "Imported"
+            local ok, p1, p2 = sd.import_file(fname, target_proj, 0)
+            if ok then
+                if p1 ~= "_lua" then
+                    open_document(p1, p2, 0, 1)
+                    close_menu("edit")
+                else
+                    close_menu(ret_mode)
+                end
+                set_status("Imported " .. p1 .. "/" .. p2, 2500)
+            elseif p1 == "exists" then
+                state.sd_import_file = fname
+                state.sd_import_proj = target_proj
+                state.mode = "sd_import_collision"
+            else
+                set_status("Import err: " .. tostring(p2 or p1), 2500)
+            end
         elseif item.action == "sd_sync" then
             save_current_doc(true, true)
             local copied = sd.mirror_all()
@@ -2402,6 +2520,38 @@ local function handle_repl_key(ev)
     return false
 end
 
+local function handle_sd_import_collision_key(ev)
+    local k = ev.key
+    local ret_mode = state.menu_return_mode or "edit"
+    local mode = nil
+    if k == "o" or k == "O" then
+        mode = 1
+    elseif k == "k" or k == "K" then
+        mode = 2
+    elseif k == "Escape" or k == "Backspace" or k == "n" or k == "N" then
+        load_menu_page("sd_import")
+        state.mode = "menu"
+        return true
+    else
+        return false
+    end
+    local ok, p1, p2 = sd.import_file(state.sd_import_file, state.sd_import_proj, mode)
+    if ok then
+        if p1 ~= "_lua" then
+            open_document(p1, p2, 0, 1)
+            close_menu("edit")
+        else
+            close_menu(ret_mode)
+        end
+        set_status("Imported " .. p1 .. "/" .. p2, 2500)
+    else
+        load_menu_page("sd_import")
+        state.mode = "menu"
+        set_status("Import err: " .. tostring(p2 or p1), 2500)
+    end
+    return true
+end
+
 local function handle_sd_format_confirm_key(ev)
     local k = ev.key
     if k == "e" or k == "E" then
@@ -2428,7 +2578,7 @@ local function dispatch_key(ev)
         return true
     end
     if ev.ctrl and ev.key == "p" then
-        if state.mode == "menu" or state.mode == "sd_format_confirm" then
+        if state.mode == "menu" or state.mode == "sd_format_confirm" or state.mode == "sd_import_collision" then
             close_menu(state.menu_return_mode or "edit")
         else
             open_menu()
@@ -2451,6 +2601,8 @@ local function dispatch_key(ev)
         return handle_confirm_delete_key(ev)
     elseif state.mode == "menu" then
         return handle_menu_key(ev)
+    elseif state.mode == "sd_import_collision" then
+        return handle_sd_import_collision_key(ev)
     elseif state.mode == "sd_format_confirm" then
         return handle_sd_format_confirm_key(ev)
     elseif state.mode == "repl" then

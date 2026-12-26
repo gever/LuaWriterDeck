@@ -15,8 +15,12 @@ extern "C" {
 #define STORAGE_STATE_DIR   "/lfs/.state"
 
 #define STORAGE_SD_MOUNT    "/sdcard"
-#define STORAGE_SD_PROJECTS "/sdcard/projects"
-#define STORAGE_SD_BACKUPS  "/sdcard/.backups"
+#define STORAGE_SD_MIRROR   "/sdcard/mirror"
+#define STORAGE_SD_BACKUPS  "/sdcard/backups"
+#define STORAGE_SD_EXPORT   "/sdcard/export"
+#define STORAGE_SD_IMPORT   "/sdcard/import"
+#define STORAGE_SD_IMPORTED "/sdcard/import/imported"
+#define STORAGE_SD_README   "/sdcard/README.txt"
 
 typedef struct {
     char name[256];
@@ -69,15 +73,33 @@ typedef struct {
 esp_err_t storage_sd_format_start(bool erase);
 void storage_sd_format_status(storage_sd_format_status_t *out_status);
 
-/** Mirror one file from /lfs/projects/<project>/<file> to /sdcard/projects/ if changed. */
-esp_err_t storage_sd_mirror_file(const char *project, const char *filename);
-/** Mirror all projects/files from /lfs/projects to /sdcard/projects (only changed/missing). */
-esp_err_t storage_sd_mirror_all(size_t *out_copied);
-/** Propagate rename/delete under projects/ to /sdcard/projects/ when mounted. */
-esp_err_t storage_sd_sync_rename(const char *old_rel, const char *new_rel);
-esp_err_t storage_sd_sync_delete(const char *rel_path, bool recursive);
+typedef enum {
+    STORAGE_SD_IMPORT_FAIL_IF_EXISTS = 0,
+    STORAGE_SD_IMPORT_OVERWRITE = 1,
+    STORAGE_SD_IMPORT_KEEP_BOTH = 2,
+} storage_sd_import_mode_t;
 
-/** Save an RTC-timestamped snapshot under /sdcard/.backups/<project>/ and prune oldest > max_keep. */
+esp_err_t storage_sd_ensure_layout(void);
+
+/** Mirror one file from /lfs/projects/<project>/<file> to /sdcard/mirror/ if changed. */
+esp_err_t storage_sd_mirror_file(const char *project, const char *filename);
+/** Mirror all projects/files from /lfs/projects to /sdcard/mirror (only changed/missing). */
+esp_err_t storage_sd_mirror_all(size_t *out_copied);
+
+/** Concatenate all files in /lfs/projects/<project>/ into /sdcard/export/<project>_<ts>.txt. */
+esp_err_t storage_sd_export_project(const char *project, const char *timestamp_str,
+                                    char *out_filename, size_t out_cap);
+
+/** List valid importable files (.txt, .md, .lua) in /sdcard/import/. */
+esp_err_t storage_sd_list_import(storage_dir_entry_t **out_entries, size_t *out_count, size_t *out_skipped);
+
+/** Import one file from /sdcard/import/<sd_filename> into /lfs/projects/<target_project>/. */
+esp_err_t storage_sd_import_file(const char *sd_filename, const char *target_project,
+                                 storage_sd_import_mode_t collision_mode,
+                                 char *out_proj, size_t out_proj_cap,
+                                 char *out_dest_name, size_t out_name_cap);
+
+/** Save an RTC-timestamped snapshot under /sdcard/backups/<project>/ and prune oldest > max_keep. */
 esp_err_t storage_sd_snapshot_file(const char *project, const char *filename,
                                    const char *timestamp_str, int max_keep);
 esp_err_t storage_sd_snapshot_data(const char *project, const char *filename,
@@ -87,21 +109,10 @@ esp_err_t storage_sd_snapshot_data(const char *project, const char *filename,
 /* ==================== USB-C Mass Storage Mode (TinyUSB MSC) ==================== */
 
 esp_err_t storage_usb_msc_enter(void);
-esp_err_t storage_usb_msc_exit(const char *active_rel_path,
-                               size_t *out_updated, size_t *out_added,
-                               bool *out_active_changed);
+esp_err_t storage_usb_msc_exit(void);
 bool storage_usb_msc_is_active(void);
 bool storage_usb_msc_host_attached(void);
 bool storage_usb_msc_host_ejected(void);
-
-/** Helper for reconciling host-modified/added .txt/.md files between two directory trees. */
-esp_err_t storage_reconcile_trees(const char *sd_projects_root,
-                                  const char *lfs_projects_root,
-                                  const char *manifest_path,
-                                  const char *active_rel_path,
-                                  size_t *out_updated, size_t *out_added,
-                                  bool *out_active_changed);
-esp_err_t storage_write_manifest(const char *projects_root, const char *manifest_path);
 
 #ifdef __cplusplus
 }

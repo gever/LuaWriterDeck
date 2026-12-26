@@ -46,7 +46,7 @@ A standard `idf.py flash` only updates the bootloader, partition table, and app 
   ```
   *(Use `erase_region` if using esptool v4.)*
 
-- **MicroSD card (if inserted):** Flashing only affects internal SPI flash. To reset the card as well, delete `/sdcard/projects/` and `/sdcard/.backups/` or reformat the card as MBR FAT32 (see [USER_GUIDE.md](USER_GUIDE.md)).
+- **MicroSD card (if inserted):** Flashing only affects internal SPI flash. To reset the card as well, delete `/sdcard/mirror/`, `/sdcard/backups/`, `/sdcard/export/`, and `/sdcard/import/`, or reformat the card on-device (`Ctrl+P` → `SD: Format SD Card...`) or on a host as MBR FAT32 (see [USER_GUIDE.md](USER_GUIDE.md)).
 
 ### Web-Serial Installer (`web-flash/`)
 1. Build and package the merged `0x0`-aligned binary (`web-flash/firmware/lua_writer_deck_merged.bin`):
@@ -69,7 +69,7 @@ A standard `idf.py flash` only updates the bootloader, partition table, and app 
 - **Display Orientation:** Configurable rotation supporting both **landscape (`400 × 300`)** and **portrait (`300 × 400`)**, defaulting to **landscape** first.
 - **Storage & USB-C Drive Model (Dual-Tier Redundancy):**
   - **Primary Live Working Store (Internal LittleFS):** All active editing, write-ahead/journaled autosaves, atomic temp-file writes, and session state (last project, active file, exact cursor offset, scroll position) live on a crash-safe **LittleFS** partition in internal Flash.
-  - **Mirror, Snapshots & USB-C Drive (FAT32 MicroSD):** Projects and timestamped rolling backups are mirrored to a **FAT32-formatted MicroSD card**. When plugged into a computer over USB-C, the device exposes the MicroSD card as a standard **USB Mass Storage (TinyUSB MSC)** drive with clean editor-flush/lock handoff and reconciliation on disconnect.
+  - **Mirror, Snapshots, Export/Import & USB-C Drive (FAT32 MicroSD):** Projects and timestamped rolling backups mirror one-way to `/sdcard/mirror/` and `/sdcard/backups/` on a **FAT32-formatted MicroSD card**, while `/sdcard/export/` and `/sdcard/import/` provide explicit outbound project export and safe inbound file intake. When plugged into a computer over USB-C, the device exposes the MicroSD card as a standard **USB Mass Storage (TinyUSB MSC)** drive with clean editor-flush/lock handoff without implicit host-to-flash overwrites.
 - **Wi-Fi Backup / Upload:** On-demand and scheduled **HTTP PUT** uploads to a **user-configurable IP address** (with local Wi-Fi config, offline retry queue, and integrity verification).
 
 ---
@@ -81,7 +81,7 @@ A writer's manuscript is irreplaceable. Every layer prioritizes durability over 
 
 - **Crash-Safe Saves:** Active edits on LittleFS use journaled/append-log autosaves and atomic write-sync-rename cycles so sudden battery loss or reset never leaves a truncated or zeroed file.
 - **Rolling Local Backups:** Automatic RTC-timestamped snapshots (via PCF85063) triggered on idle intervals, session boundaries, and before large deletions—mirrored onto the FAT32 MicroSD card.
-- **USB-C Drive Mode:** Plugging into a host PC exposes the FAT32 MicroSD via TinyUSB MSC without requiring custom host software. While mounted by the host, live editing pauses/locks safely and reconciles any host-side file updates upon unmount.
+- **USB-C Drive Mode:** Plugging into a host PC exposes the FAT32 MicroSD via TinyUSB MSC without requiring custom host software. While mounted by the host, live editing pauses/locks safely while keeping `/lfs` authoritative (use `/sdcard/import/` for explicit inbound drafts).
 - **Wi-Fi HTTP PUT Upload:** Pushes modified project files and snapshots to a configured IP endpoint on the local network with retry/backoff and checksum/status tracking.
 
 ### 2. Simple, Portable Project Model
@@ -207,6 +207,37 @@ During rapid typing, fast typers occasionally observed a momentary (`< 0.1 s`) v
 ### Fix (`components/board_rlcd42/src/st7305_rlcd.c`)
 - **Double-Buffered DMA + Completion Synchronization:** Allocated two 15,000-byte DMA-capable framebuffers (`s_fbs[2]`) and registered an `on_color_trans_done` ISR callback (`s_dma_done_sem`) so the CPU never clears or renders into a buffer currently owned by SPI DMA.
 - **TE V-Blank Synchronization:** Configured `RLCD_PIN_TE` (`GPIO 6`) with a rising-edge interrupt (`s_te_sem`), auto-probed at init, so `rlcd_flush()` aligns GRAM writes to the ST7305 vertical blanking window (with a 35 ms safety timeout).
+
+---
+
+## MicroSD Storage & USB-C Transfer Architecture
+
+### Why Implicit Two-Way Reconciliation Was Replaced
+Previously, `/sdcard/projects/` acted both as an outbound mirror of internal LittleFS (`/lfs/projects/`) and as a host-editable sync target during USB-C Drive Mode (`storage_reconcile_trees()`). Because a USB Mass Storage block device only exposes raw sectors without filesystem-level intent:
+- **Rename/move ambiguity:** Renaming a tracked folder or file on a host PC looks like a new path on exit, creating duplicate folders/files back in `/lfs/projects/` while the next outbound mirror re-creates the old name on SD.
+- **Live state collisions:** Host edits to the active file force reloading `state.doc` from disk, risking conflict with in-memory PSRAM and WAL journal state.
+- **Host noise & edge cases:** Unsupported file types, deeply nested directories, OS metadata files, or accidental bulk changes on the SD card can pollute or complicate live device state.
+
+### Separating Concerns into Three One-Way Zones
+Internal LittleFS (`/lfs`) remains the **Single Source of Truth** for all live editing. The MicroSD card is simplified into three single-purpose, one-way directories aligned with the two real user workflows (*primary:* getting finished writing off the device; *secondary:* bringing an external draft onto the device):
+
+1. **Non-Destructive Backup (`/sdcard/backups/` & `/sdcard/mirror/`) — *Device → SD Only***
+   - Treated as an outbound archive/replica from the device's perspective.
+   - The device **never automatically reads back or reconciles** changes from these folders on USB-C disconnect.
+   - Host renames, deletions, reorganization, or unsupported files placed here cannot corrupt or duplicate live manuscripts in `/lfs` or PSRAM. (Manual recovery from `/sdcard/backups/` remains available explicitly when needed.)
+
+2. **File Export (`/sdcard/export/`) — *Device → SD Only***
+   - Serves the primary use case cleanly with a dedicated **Export Project** command.
+   - Concatenates the text files in the current project folder (in deterministic order with optional section dividers) into a single flat export file (e.g., `/sdcard/export/<project>_YYYYMMDD.txt`) that users can move, rename, or delete freely on a PC.
+
+3. **File Import (`/sdcard/import/`) — *SD → Device Only (Explicit User Action)***
+   - Serves the secondary use case via a sandboxed intake folder and an explicit on-device **Import from SD** picker rather than silent post-USB sync.
+   - Validates at the boundary: filters to supported extensions (`.txt`, `.md`, plus `.lua` for `_lua`), skips hidden/OS dotfiles (`.*`, `._*`), checks file size against free LittleFS/PSRAM before copying, sanitizes filenames, applies plain-ASCII/newline normalization, and handles collisions explicitly without altering unrelated live projects.
+
+### Guiding Best Practices
+- **Eliminate silent two-way sync** between a live embedded flash store and a host-mounted FAT32 block device.
+- **Write a short `/sdcard/README.txt`** on format/init documenting `import/`, `export/`, and `backups/` so the folder contract is self-explanatory when mounted on any computer.
+- **Fail gracefully on SD issues:** Because `/lfs` is authoritative, a missing, full, or host-modified SD card never compromises live writing.
 
 ---
 

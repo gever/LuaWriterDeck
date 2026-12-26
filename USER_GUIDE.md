@@ -132,7 +132,7 @@ Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Folder & File Browser, pro
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Open subpage (`Change Font`, `SD: Format SD Card...`), apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, enter/exit USB-C Drive Mode, or launch **Lua REPL** |
+| **`Enter`** / **`KP_Enter`** | Open subpage (`Change Font`, `SD: Export Project...`, `SD: Import from /sdcard/import...`, `SD: Format SD Card...`), apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, export/import/mirror MicroSD, enter/exit USB-C Drive Mode, or launch **Lua REPL** |
 | **`Backspace`** | Return to parent menu page (when inside a subpage) |
 | **`Esc`** | Return to parent menu page, or close menu from the root page |
 | **`Ctrl+P`** | Close menu and return to the previous mode |
@@ -142,12 +142,18 @@ The menu also displays live **LittleFS usage (KB)**, **MicroSD free space (MB)**
 ---
 
 ### USB-C Drive Mode (`Ctrl+U` or `KEY+BOOT`)
-Flushes any unsaved edits, mirrors `/lfs/projects/` to `/sdcard/projects/`, pauses live editing, and exposes the MicroSD card over USB-C as a removable drive.
+Flushes any unsaved edits, mirrors `/lfs/projects/` to `/sdcard/mirror/`, pauses live editing, and exposes the MicroSD card over USB-C as a removable drive.
 
 | Input / Event | Action |
 | :--- | :--- |
-| Host PC **Eject** | Automatically exits USB-C Drive Mode and reconciles changes |
-| **`Esc`**, **`Ctrl+U`**, **`KEY`**, or **`KEY+BOOT`** | Unmount USB drive, remount `/sdcard`, and reconcile added/modified `.txt`/`.md` files back into `/lfs/projects/` |
+| Host PC **Eject** | Automatically exits USB-C Drive Mode and remounts `/sdcard` |
+| **`Esc`**, **`Ctrl+U`**, **`KEY`**, or **`KEY+BOOT`** | Unmount USB drive, remount `/sdcard`, and ensure SD layout (`mirror/`, `backups/`, `export/`, `import/`) |
+
+---
+
+### Exporting & Importing via MicroSD (`Ctrl+P`)
+* **Export Project (`SD: Export [<project>]` / `SD: Export Project...`):** Concatenates all text files in the selected project folder (in alphabetical order, with `=== <filename> ===` dividers when there are multiple files) and writes a single flat file to `/sdcard/export/<project>_<timestamp>.txt`.
+* **Import File (`SD: Import from /sdcard/import...`):** Lists `.txt`, `.md`, and `.lua` files placed in `/sdcard/import/` (skipping hidden dotfiles, subdirectories, and unsupported formats; 4 MB max and LittleFS free-space checked). `.txt`/`.md` files import into the active project (or `Imported/` if none is open) and open in the editor; `.lua` files import into `/lfs/projects/_lua/`. On name collisions, press **`O`** to overwrite, **`K`** to keep both (`_1`, `_2`, ...), or **`Esc`** to cancel. Imported source files are moved out of `/sdcard/import/` into `/sdcard/import/imported/`.
 
 ---
 
@@ -159,7 +165,7 @@ Saves any unsaved editor edits and opens an interactive Lua 5.4 shell rendered i
 - **Filesystem Operations:** `mkdir <dir>`, `touch <file>`, `cp <src> <dst>`, `mv <src> <dst>`, `rm [-r] <path>` *(works across `/lfs` and `/sdcard` when mounted; `/lfs/.state`, `/lfs/projects/_lua`, and mount roots are protected from removal)*
 - **Running & Editing Scripts:** `run <file.lua>` (or `dofile("<file.lua>")` / `loadfile(...)`) resolves relative paths against `cwd` (falling back to `/lfs/projects/_lua/`) and prints return values or stack traces; **`edit <file.lua>`** opens the script (creating it in `/lfs/projects/_lua/` if needed) in the full text editor (`Ctrl+P` → **Lua REPL** saves and returns to the REPL)
 - **Custom `CMD_` Commands:** Any `/lfs/projects/_lua/CMD_<name>.lua` file is automatically discovered when the REPL starts and can be invoked directly as `<name> [args...]` (arguments arrive via `...`). Includes built-in **`CMD_type.lua`** (`type <file> [delay_ms] [max_bytes]`), which prints a file character-by-character with a typewriter delay while leaving Lua's `type(x)` function intact.
-- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+Q` Folders view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and mirrors/reconciles `.lua` scripts with `/sdcard/projects/_lua` in USB-C Drive Mode
+- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+Q` Folders view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and backed up to `/sdcard/mirror/_lua` (or imported via `/sdcard/import/*.lua`)
 - **Exit:** Type **`exit`** (or `exit()`, `quit`, `Ctrl+D` on an empty line) to return to the editor
 
 #### REPL Keys
@@ -200,12 +206,14 @@ LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press
 
 On first boot, LittleFS is mounted at `/lfs` (starting at the **Folders** browser) and seeded with:
 - `/lfs/projects/MyNovel/chapter1.txt` — Starter document.
-- `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` (hidden from Folders view, visible in Lua REPL, synced with `/sdcard/projects/_lua/`).
+- `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` (hidden from Folders view, visible in Lua REPL, mirrored to `/sdcard/mirror/_lua/`).
 - `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`, `dark_mode`).
 - `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
-- `/lfs/.state/sd_manifest.txt` — Pre-USB manifest used for MicroSD reconciliation.
-- `/sdcard/projects/` — FAT32 MicroSD mirror of `/lfs/projects/`.
-- `/sdcard/.backups/` — RTC-timestamped rolling `.bak` snapshots.
+- `/sdcard/mirror/` — Non-destructive outbound mirror of `/lfs/projects/` (device → SD only).
+- `/sdcard/backups/` — RTC-timestamped rolling `.bak` snapshots (device → SD only).
+- `/sdcard/export/` — Concatenated project exports created by **`SD: Export Project`**.
+- `/sdcard/import/` — Drop `.txt`, `.md`, or `.lua` files here for explicit import via **`SD: Import from /sdcard/import...`** (imported files move to `/sdcard/import/imported/`).
+- `/sdcard/README.txt` — Auto-created guide describing the SD folder layout.
 
 ---
 
@@ -256,7 +264,7 @@ You can partition and format any MicroSD card directly on LuaWriterDeck (regardl
 
 ### First Use on LuaWriterDeck
 1. Insert the FAT32 MicroSD card into the TF slot (either before powering on, or afterwards and choose **`SD: Mount MicroSD Card`** in **`Ctrl+P`**).
-2. On mount, LuaWriterDeck automatically creates `/sdcard/projects/` and `/sdcard/.backups/` and mirrors your existing LittleFS manuscripts onto the card.
+2. On mount, LuaWriterDeck automatically initializes `/sdcard/mirror/`, `/sdcard/backups/`, `/sdcard/export/`, `/sdcard/import/`, and `/sdcard/README.txt` (even on a completely empty/reformatted card) and mirrors your existing LittleFS manuscripts onto `/sdcard/mirror/`.
 
 ---
 
@@ -266,8 +274,8 @@ You can partition and format any MicroSD card directly on LuaWriterDeck (regardl
 - **Novel-Scale PSRAM Text Engine:** Edits large plain-text manuscripts in 8 MB Octal PSRAM using a piece-table buffer, paragraph-local word-wrap cache, and fast native forward/backward search.
 - **Word-Burst Undo / Redo:** Coalesces continuous forward typing (within 1.5 s, breaking on spaces/tabs/newlines) into word-like undo chunks, with up to 1,024 undo/redo steps.
 - **Crash-Safe Saves, Write-Ahead Journal (WAL) & Idle Auto-Save:** Active edits are logged incrementally to `/lfs/.state/journal.wal` (`fsync`ed every 8 edits or 500 ms) so unsaved keystrokes between saves replay automatically on boot. Full saves go through atomic temp-file + `fsync` + rename cycles, and after **4 seconds of inactivity**, dirty documents and session state auto-save automatically.
-- **MicroSD Mirroring & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror to `/sdcard/projects/` and RTC-timestamped backups save to `/sdcard/.backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions).
-- **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). On exit or host eject, new or modified `.txt`/`.md` files reconcile back into `/lfs/projects/` (host deletions are ignored for safety).
+- **MicroSD Mirroring, Export, Import & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror one-way to `/sdcard/mirror/` and RTC-timestamped backups save to `/sdcard/backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions). You can also concatenate an entire project to `/sdcard/export/` or explicitly import `.txt`/`.md`/`.lua` files from `/sdcard/import/` via `Ctrl+P`.
+- **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). Host edits inside `mirror/` or `backups/` never overwrite internal LittleFS; use `/sdcard/import/` to bring files onto the device safely.
 - **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
 - **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)** via `Ctrl+P`, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `KEY` long press or `Ctrl+P`.
 - **Interactive Lua REPL:** Built-in Lua 5.4 shell launched from **`Ctrl+P`**, rendered in crisp `mono-16b`, with filesystem helpers (`ls`, `cd`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `df`), `.lua` script execution (`run` / `dofile`), command history, and scrollback.
