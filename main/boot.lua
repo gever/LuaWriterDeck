@@ -4,7 +4,7 @@
 --   Ctrl+Z / Y   : Undo / Redo
 --   Ctrl+F / F3  : Find / Find Next (Shift+F3 Prev)
 --   Ctrl+G       : Goto line # or percentage (e.g. 420 or 50%)
---   Ctrl+Q       : Project & File Browser (^N=New ^R/F2=Rename Del=Delete)
+--   Ctrl+Q       : Project & File Browser (^N=New)
 --   Ctrl+P       : Settings (Font, Rotation, BLE, SD, USB-C Drive, Storage)
 --   Ctrl+U       : Toggle USB-C Drive Mode (also KEY+BOOT button chord)
 --   KEY short    : Cycle built-in fonts
@@ -1291,7 +1291,7 @@ local function draw_status_bars(total_lines, cur_line)
     if state.status_msg and sys.uptime_ms() < state.status_until then
         left_ftr = state.status_msg
     elseif state.mode == "browser" then
-        left_ftr = (w >= 360) and "Enter ^N=New ^R=Ren Del Esc" or "^N=New ^R=Ren Del Esc"
+        left_ftr = (w >= 360) and "Enter ^N=New Esc" or "^N=New Esc"
     elseif state.mode == "menu" then
         left_ftr = "Enter=Select Esc=Back"
     elseif state.mode == "usb_msc" then
@@ -1787,23 +1787,7 @@ local function handle_browser_key(ev)
         state.new_name = ""
         state.mode = "new_item"
         return true
-    elseif k == "F2" or (ev.ctrl and k == "r") then
-        local item = state.browser_items[state.browser_idx]
-        if item and not item.is_up then
-            state.browser_target = item
-            state.new_name = item.name
-            state.mode = "rename_item"
-            return true
-        end
-        return false
-    elseif k == "Delete" or (ev.ctrl and k == "d") then
-        local item = state.browser_items[state.browser_idx]
-        if item and not item.is_up then
-            state.browser_target = item
-            state.mode = "confirm_delete"
-            return true
-        end
-        return false
+    -- Rename (F2/Ctrl+R) and delete (Delete/Ctrl+D) intentionally disconnected for now.
     elseif k == "Up" then
         if state.browser_idx > 1 then state.browser_idx = state.browser_idx - 1 end
         return true

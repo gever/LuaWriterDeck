@@ -116,19 +116,12 @@ Folders are stored under `/lfs/projects/<folder>/<file>`.
 | **`Enter`** / **`KP_Enter`** | Open selected folder, open selected file, or go up (`..`) |
 | **`Backspace`** | Go up from file list to All Folders list |
 | **`Ctrl+N`** | Create a new folder (at Folders level) or new file (inside a folder) |
-| **`F2`** or **`Ctrl+R`** | Rename selected folder or file |
-| **`Delete`** or **`Ctrl+D`** | Delete selected folder (recursive) or file (prompts for `y`/`n` confirmation) |
 | **`Esc`** | Close browser and return to editor |
 
-#### Creating or Renaming (`Ctrl+N` / `F2` / `Ctrl+R`)
+#### Creating (`Ctrl+N`)
 - Type a name (up to 32 characters; sanitized to `A-Z`, `a-z`, `0-9`, `.`, `_`, `-`).
 - For files without an extension, `.txt` is appended automatically.
 - Press **`Enter`** to confirm or **`Esc`** to cancel.
-
-#### Deleting (`Delete` / `Ctrl+D`)
-- The footer prompts `Delete '<name>'? (y/n)`.
-- Press **`y`** to permanently delete (if the currently open file or folder is deleted, the editor falls back to another file automatically).
-- Press **`n`** or **`Esc`** to cancel.
 
 ---
 
