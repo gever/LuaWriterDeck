@@ -8,7 +8,7 @@
 --   Ctrl+P       : Settings (Font, Rotation, BLE, SD, USB-C Drive, Storage)
 --   Ctrl+U       : Toggle USB-C Drive Mode (also KEY+BOOT button chord)
 --   KEY short    : Cycle built-in fonts
---   KEY long     : Toggle landscape (400x300) / portrait (300x400)
+--   KEY long     : Toggle Light / Dark Mode
 --   BOOT short   : Scan & pair BLE HID keyboard
 
 local APP_VERSION   = "0.6"
@@ -37,7 +37,7 @@ local state = {
     dark_mode = false,
     doc = nil,
 
-    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "usb_msc" | "repl"
+    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "sd_format_confirm" | "sd_format_countdown" | "sd_format_progress" | "usb_msc" | "repl"
     status_msg = nil,
     status_until = 0,
     last_edit_ms = 0,
@@ -70,6 +70,15 @@ local state = {
     menu_idx = 1,
     menu_top = 1,
     menu_return_mode = "edit",
+
+    -- SD Format state
+    sd_format_erase = false,
+    sd_format_countdown_end = 0,
+    sd_format_last_sec = 0,
+    sd_format_disp_pct = 0,
+    sd_format_creep_ms = 0,
+    sd_format_start_ms = 0,
+    sd_format_stage = "",
 
     -- REPL state
     repl = {
@@ -1076,6 +1085,11 @@ local function build_menu_root()
                 action = "sd_mount",
             }
         end
+        items[#items + 1] = {
+            label = "  SD: Format SD Card...",
+            action = "submenu",
+            value = "sd_format",
+        }
     end
     local total_b, used_b = fs.info()
     local mem = sys.free_mem()
@@ -1120,9 +1134,19 @@ local function build_menu_fonts()
     return "Change Font", items, sel_idx
 end
 
+local function build_menu_sd_format()
+    local items = {
+        { label = ".. (Back)", action = "back" },
+        { label = "  Quick Format (MBR + FAT32)", action = "sd_format_opt", value = false },
+        { label = "  Erase & Format (Full Wipe)", action = "sd_format_opt", value = true },
+    }
+    return "Format SD Card", items, 1
+end
+
 local MENU_PAGES = {
     root = build_menu_root,
     fonts = build_menu_fonts,
+    sd_format = build_menu_sd_format,
 }
 
 local function load_menu_page(page_id, keep_idx, keep_top)
@@ -1356,6 +1380,12 @@ local function draw_status_bars(total_lines, cur_line)
         left_ftr = (w >= 360) and "Enter ^N=New Esc" or "^N=New Esc"
     elseif state.mode == "menu" then
         left_ftr = "Enter=Select Esc=Back"
+    elseif state.mode == "sd_format_confirm" then
+        left_ftr = (w >= 360) and "Y/Enter=Confirm E=Erase N/Esc=Cancel" or "Enter=Go E=Erase Esc=Back"
+    elseif state.mode == "sd_format_countdown" then
+        left_ftr = "Any key / button = Abort"
+    elseif state.mode == "sd_format_progress" then
+        left_ftr = "Formatting... Do not power off"
     elseif state.mode == "usb_msc" then
         left_ftr = "Esc / Ctrl+U / KEY = Exit"
     elseif state.mode == "repl" then
@@ -1497,6 +1527,93 @@ local function draw_editor()
     elseif state.mode == "menu" then
         draw_status_bars(1, 1)
         state.menu_top = draw_list_overlay(state.menu_title or "Preferences", state.menu_items, state.menu_idx, state.menu_top)
+        display.flush()
+        return
+    elseif state.mode == "sd_format_confirm" then
+        draw_status_bars(1, 1)
+        local w = display.width()
+        display.set_font("mono-16")
+        local y = HEADER_H + 14
+        display.text(PAD_X, y, "Confirm MicroSD Format", fg)
+        display.hline(PAD_X, y + 18, w - PAD_X * 2, fg)
+        y = y + 28
+        display.text(PAD_X, y, truncate_to_width("ALL DATA on the MicroSD card", w - PAD_X * 2), fg)
+        y = y + 20
+        display.text(PAD_X, y, truncate_to_width("will be permanently lost!", w - PAD_X * 2), fg)
+        y = y + 26
+        local mode_txt = state.sd_format_erase
+            and "Erase: ON (Full wipe + FAT32)"
+            or  "Erase: OFF (Quick MBR + FAT32)"
+        display.text(PAD_X, y, truncate_to_width(mode_txt, w - PAD_X * 2), fg)
+        y = y + 26
+        display.text(PAD_X, y, truncate_to_width("Y / Enter : Start 10s countdown", w - PAD_X * 2), fg)
+        y = y + 20
+        display.text(PAD_X, y, truncate_to_width("E         : Toggle Erase option", w - PAD_X * 2), fg)
+        y = y + 20
+        display.text(PAD_X, y, truncate_to_width("N / Esc   : Cancel", w - PAD_X * 2), fg)
+        display.flush()
+        return
+    elseif state.mode == "sd_format_countdown" then
+        draw_status_bars(1, 1)
+        local w = display.width()
+        local rem_ms = math.max(0, (state.sd_format_countdown_end or 0) - sys.uptime_ms())
+        local secs = math.max(0, math.ceil(rem_ms / 1000))
+        display.set_font("mono-16")
+        local y = HEADER_H + 14
+        display.text(PAD_X, y, "MicroSD Format Countdown", fg)
+        display.hline(PAD_X, y + 18, w - PAD_X * 2, fg)
+        y = y + 30
+        local mode_txt = state.sd_format_erase
+            and "Mode: Erase & Format (Full Wipe)"
+            or  "Mode: Quick Format (MBR + FAT32)"
+        display.text(PAD_X, y, truncate_to_width(mode_txt, w - PAD_X * 2), fg)
+        y = y + 28
+        display.text(PAD_X, y, string.format("Starting in %d second%s...", secs, secs == 1 and "" or "s"), fg)
+        y = y + 24
+        local bar_x = PAD_X * 2
+        local bar_w = w - PAD_X * 4
+        local bar_h = 18
+        display.rect(bar_x, y, bar_w, bar_h, fg, false)
+        local fill_w = math.floor((bar_w - 4) * math.min(10000, rem_ms) / 10000)
+        if fill_w > 0 then
+            display.rect(bar_x + 2, y + 2, fill_w, bar_h - 4, fg, true)
+        end
+        y = y + 32
+        display.text(PAD_X, y, truncate_to_width("Press any key to abort", w - PAD_X * 2), fg)
+        display.flush()
+        return
+    elseif state.mode == "sd_format_progress" then
+        draw_status_bars(1, 1)
+        local w = display.width()
+        display.set_font("mono-16")
+        local y = HEADER_H + 14
+        display.text(PAD_X, y, "Formatting MicroSD Card", fg)
+        display.hline(PAD_X, y + 18, w - PAD_X * 2, fg)
+        y = y + 30
+        local mode_txt = state.sd_format_erase
+            and "Mode: Erase & Format (Full Wipe)"
+            or  "Mode: Quick Format (MBR + FAT32)"
+        display.text(PAD_X, y, truncate_to_width(mode_txt, w - PAD_X * 2), fg)
+        y = y + 26
+        local stage_txt = (state.sd_format_stage and state.sd_format_stage ~= "")
+            and state.sd_format_stage
+            or "Preparing..."
+        display.text(PAD_X, y, truncate_to_width(stage_txt, w - PAD_X * 2), fg)
+        y = y + 24
+        local pct = math.max(0, math.min(100, state.sd_format_disp_pct or 0))
+        local bar_x = PAD_X * 2
+        local bar_w = w - PAD_X * 4
+        local bar_h = 20
+        display.rect(bar_x, y, bar_w, bar_h, fg, false)
+        local fill_w = math.floor((bar_w - 4) * pct / 100)
+        if fill_w > 0 then
+            display.rect(bar_x + 2, y + 2, fill_w, bar_h - 4, fg, true)
+        end
+        y = y + 28
+        local elapsed_s = math.max(0, math.floor((sys.uptime_ms() - (state.sd_format_start_ms or sys.uptime_ms())) / 1000))
+        display.text(PAD_X, y, string.format("%d%%   Elapsed: %ds", pct, elapsed_s), fg)
+        y = y + 26
+        display.text(PAD_X, y, truncate_to_width("Do not remove card or power off.", w - PAD_X * 2), fg)
         display.flush()
         return
     elseif state.mode == "repl" then
@@ -2113,6 +2230,13 @@ local function handle_menu_key(ev)
             else
                 set_status("No MicroSD card", 2200)
             end
+        elseif item.action == "sd_format_opt" then
+            if not sd.card_present() then
+                set_status("No MicroSD card detected", 2200)
+            else
+                state.sd_format_erase = (item.value == true)
+                state.mode = "sd_format_confirm"
+            end
         end
         return true
     end
@@ -2278,9 +2402,33 @@ local function handle_repl_key(ev)
     return false
 end
 
+local function handle_sd_format_confirm_key(ev)
+    local k = ev.key
+    if k == "e" or k == "E" then
+        state.sd_format_erase = not state.sd_format_erase
+        return true
+    elseif k == "y" or k == "Y" or k == "Enter" or k == "KP_Enter" then
+        state.sd_format_countdown_end = sys.uptime_ms() + 10000
+        state.sd_format_last_sec = 10
+        state.mode = "sd_format_countdown"
+        return true
+    elseif k == "n" or k == "N" or k == "Escape" or k == "Backspace" then
+        state.mode = "menu"
+        return true
+    end
+    return false
+end
+
 local function dispatch_key(ev)
+    if state.mode == "sd_format_progress" then
+        return false
+    elseif state.mode == "sd_format_countdown" then
+        state.mode = "menu"
+        set_status("SD format aborted", 2200)
+        return true
+    end
     if ev.ctrl and ev.key == "p" then
-        if state.mode == "menu" then
+        if state.mode == "menu" or state.mode == "sd_format_confirm" then
             close_menu(state.menu_return_mode or "edit")
         else
             open_menu()
@@ -2303,6 +2451,8 @@ local function dispatch_key(ev)
         return handle_confirm_delete_key(ev)
     elseif state.mode == "menu" then
         return handle_menu_key(ev)
+    elseif state.mode == "sd_format_confirm" then
+        return handle_sd_format_confirm_key(ev)
     elseif state.mode == "repl" then
         return handle_repl_key(ev)
     elseif state.mode == "usb_msc" then
@@ -2321,6 +2471,9 @@ local held_next_ms = 0
 
 while true do
     local poll_ms = 500
+    if state.mode == "sd_format_countdown" or state.mode == "sd_format_progress" then
+        poll_ms = math.min(poll_ms, 100)
+    end
     if held_key ~= nil then
         local rem = held_next_ms - sys.uptime_ms()
         poll_ms = math.max(10, math.min(poll_ms, rem))
@@ -2331,7 +2484,13 @@ while true do
 
     while ev ~= nil do
         if ev.type == "button" then
-            if ev.button == "key_boot" then
+            if state.mode == "sd_format_progress" then
+                -- Ignore hardware buttons while formatting is underway
+            elseif state.mode == "sd_format_countdown" then
+                state.mode = "menu"
+                set_status("SD format aborted", 2200)
+                dirty_ui = true
+            elseif ev.button == "key_boot" then
                 if usb.msc_active() or state.mode == "usb_msc" then
                     exit_usb_drive_mode()
                 else
@@ -2342,7 +2501,7 @@ while true do
                 if usb.msc_active() or state.mode == "usb_msc" then
                     exit_usb_drive_mode()
                 elseif ev.long_press then
-                    toggle_rotation()
+                    toggle_dark_mode()
                 else
                     cycle_font()
                 end
@@ -2367,7 +2526,8 @@ while true do
         elseif ev.type == "key" then
             if ev.pressed then
                 dirty_ui = dispatch_key(ev) or dirty_ui
-                if REPEATABLE_KEYS[ev.key] and not ev.alt and state.mode ~= "confirm_delete" then
+                if state.mode ~= "sd_format_countdown" and state.mode ~= "sd_format_progress" and
+                   REPEATABLE_KEYS[ev.key] and not ev.alt and state.mode ~= "confirm_delete" then
                     if held_key and held_key.key == ev.key and held_key.ctrl == ev.ctrl and held_key.shift == ev.shift then
                         held_next_ms = sys.uptime_ms() + REPEAT_INTERVAL_MS
                     else
@@ -2396,6 +2556,66 @@ while true do
     end
 
     local now = sys.uptime_ms()
+    if state.mode == "sd_format_countdown" then
+        local rem_ms = (state.sd_format_countdown_end or 0) - now
+        if rem_ms <= 0 then
+            if state.doc and state.doc:dirty() then
+                save_current_doc(true, false)
+            end
+            state.sd_format_disp_pct = 0
+            state.sd_format_creep_ms = now
+            state.sd_format_start_ms = now
+            state.sd_format_last_sec = 0
+            state.sd_format_stage = "Starting..."
+            local ok, err = sd.format_start(state.sd_format_erase)
+            if ok then
+                state.mode = "sd_format_progress"
+            else
+                state.mode = "menu"
+                set_status("Format err: " .. tostring(err), 2500)
+            end
+            dirty_ui = true
+        else
+            local sec = math.ceil(rem_ms / 1000)
+            if sec ~= state.sd_format_last_sec then
+                state.sd_format_last_sec = sec
+                dirty_ui = true
+            end
+        end
+    elseif state.mode == "sd_format_progress" then
+        local fst = sd.format_status()
+        state.sd_format_stage = fst.stage or ""
+        if fst.done then
+            state.sd_format_disp_pct = fst.percent or 100
+            load_menu_page("root", 1, 1)
+            state.mode = "menu"
+            if fst.ok then
+                set_status(state.sd_format_erase and "SD erased & formatted" or "SD card formatted", 3000)
+            else
+                local emsg = (fst.error and fst.error ~= "") and fst.error or "error"
+                set_status("Format failed: " .. emsg, 3500)
+            end
+            dirty_ui = true
+        else
+            local pct = fst.percent or 0
+            local el_s = math.floor((now - (state.sd_format_start_ms or now)) / 1000)
+            if pct > state.sd_format_disp_pct then
+                state.sd_format_disp_pct = pct
+                state.sd_format_creep_ms = now
+                state.sd_format_last_sec = el_s
+                dirty_ui = true
+            elseif fst.active and pct >= 35 and state.sd_format_disp_pct < 92 and (now - state.sd_format_creep_ms >= 250) then
+                state.sd_format_disp_pct = state.sd_format_disp_pct + 1
+                state.sd_format_creep_ms = now
+                state.sd_format_last_sec = el_s
+                dirty_ui = true
+            elseif el_s ~= state.sd_format_last_sec then
+                state.sd_format_last_sec = el_s
+                dirty_ui = true
+            end
+        end
+    end
+
     if usb.msc_active() or state.mode == "usb_msc" then
         local st = usb.msc_status()
         if st.ejected then

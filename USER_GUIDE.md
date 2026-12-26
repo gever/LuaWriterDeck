@@ -10,7 +10,7 @@ The Waveshare ESP32-S3-RLCD-4.2 has three onboard tactile buttons (left to right
 
 | Button | GPIO | Short Press | Long Press |
 | :--- | :--- | :--- | :--- |
-| **`KEY`** | GPIO 18 | Cycle through the 9 built-in display fonts (or exit USB-C Drive Mode) | Toggle screen orientation (`landscape` ↔ `portrait`) *(≥ 700 ms)* |
+| **`KEY`** | GPIO 18 | Cycle through the 9 built-in display fonts (or exit USB-C Drive Mode) | Toggle Light / Dark Mode *(≥ 700 ms)* |
 | **`PWR`** | — | Turn on (power on the device) | Turn off (power off the device) *(~2 s)* |
 | **`BOOT`** | GPIO 0 | Start a 6-second BLE HID keyboard scan & pair | Forget all bonded BLE keyboards from NVS *(≥ 700 ms)* |
 | **`KEY + BOOT`** | GPIO 18 + 0 | Hold both together (~80 ms) to toggle **USB-C Drive Mode** | — |
@@ -132,7 +132,7 @@ Press **`Ctrl+P`** from any mode (Editor, Find, Goto, Folder & File Browser, pro
 | Key | Action |
 | :--- | :--- |
 | **`Up`** / **`Down`** | Move selection *(repeats when held)* |
-| **`Enter`** / **`KP_Enter`** | Open subpage (`Change Font`), apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, enter/exit USB-C Drive Mode, or launch **Lua REPL** |
+| **`Enter`** / **`KP_Enter`** | Open subpage (`Change Font`, `SD: Format SD Card...`), apply selected font, toggle orientation, toggle **Dark/Light Mode**, trigger BLE scan/forget, sync/mount MicroSD, enter/exit USB-C Drive Mode, or launch **Lua REPL** |
 | **`Backspace`** | Return to parent menu page (when inside a subpage) |
 | **`Esc`** | Return to parent menu page, or close menu from the root page |
 | **`Ctrl+P`** | Close menu and return to the previous mode |
@@ -245,6 +245,15 @@ LuaWriterDeck mounts the MicroSD card read/write at `/sdcard` without auto-forma
 - **Cards ≤ 32 GB:** Open **File Explorer**, right-click the SD card, choose **Format…**, select **FAT32** (Default allocation size), and click **Start**. (If the card currently uses GPT or has multiple partitions, clean it in `diskpart` first using `convert mbr` and `create partition primary`.)
 - **Cards > 32 GB (64 GB+ SDXC):** Windows' built-in formatter only offers exFAT for volumes over 32 GB. Use a FAT32-capable tool such as **Rufus** (Boot selection: *Non bootable*, Partition scheme: *MBR*, File system: *Large FAT32*) or **GUIFormat / Ridgecrop FAT32 Format** after ensuring the card has an **MBR** partition table.
 
+### Formatting a MicroSD Card On-Device (`Ctrl+P` → `SD: Format SD Card...`)
+You can partition and format any MicroSD card directly on LuaWriterDeck (regardless of its existing partition table or filesystem, including exFAT, GPT, or unformatted cards):
+
+1. Open **Preferences** (`Ctrl+P`) and select **`SD: Format SD Card...`**.
+2. Choose **`Quick Format (MBR + FAT32)`** (replaces partition table and filesystem metadata) or **`Erase & Format (Full Wipe)`** (erases card sectors before writing a fresh MBR + FAT32 filesystem).
+3. On the confirmation screen, press **`E`** to toggle the Erase option, **`Y`** or **`Enter`** to confirm, or **`N`** / **`Esc`** to cancel.
+4. Confirming starts a **10-second countdown** (`Press any key to abort` — any keyboard key press or onboard button cancels cleanly).
+5. Once the countdown reaches 0, a live progress bar displays the current stage, percentage, and elapsed time until the card is formatted and mounted at `/sdcard`.
+
 ### First Use on LuaWriterDeck
 1. Insert the FAT32 MicroSD card into the TF slot (either before powering on, or afterwards and choose **`SD: Mount MicroSD Card`** in **`Ctrl+P`**).
 2. On mount, LuaWriterDeck automatically creates `/sdcard/projects/` and `/sdcard/.backups/` and mirrors your existing LittleFS manuscripts onto the card.
@@ -260,7 +269,7 @@ LuaWriterDeck mounts the MicroSD card read/write at `/sdcard` without auto-forma
 - **MicroSD Mirroring & Rolling Snapshots:** When a FAT32 MicroSD card is inserted, saved projects mirror to `/sdcard/projects/` and RTC-timestamped backups save to `/sdcard/.backups/<project>/` (up to 20 per file, triggered every 5 minutes on save, on file switches, and before large ≥64-byte deletions).
 - **USB-C Drive Mode:** Exposes the FAT32 MicroSD card to a host PC as a standard USB Mass Storage drive (`Ctrl+U`, `Ctrl+P`, or `KEY+BOOT` hardware chord). On exit or host eject, new or modified `.txt`/`.md` files reconcile back into `/lfs/projects/` (host deletions are ignored for safety).
 - **Clean Plain-ASCII Normalization:** When opening files, UTF-8 BOMs, smart quotes, em/en-dashes, ellipses, and common Latin-1 accented characters are reduced in-place to plain ASCII for consistent bitmap rendering.
-- **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)**, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `Ctrl+P`.
+- **Dual Orientation & Dark Mode:** Switch between **Landscape (`400 × 300`)** (default) and **Portrait (`300 × 400`)** via `Ctrl+P`, or toggle **Dark Mode** (white text on a black canvas with a black top header bar separated by a crisp rule) at any time via `KEY` long press or `Ctrl+P`.
 - **Interactive Lua REPL:** Built-in Lua 5.4 shell launched from **`Ctrl+P`**, rendered in crisp `mono-16b`, with filesystem helpers (`ls`, `cd`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `df`), `.lua` script execution (`run` / `dofile`), command history, and scrollback.
 - **Software Key Repeat:** Holding `Backspace`, `Delete`, arrow keys, or `PageUp`/`PageDown` repeats automatically (400 ms initial delay, 75 ms repeat interval) even on BLE keyboards that only transmit key-down/key-up transitions.
 

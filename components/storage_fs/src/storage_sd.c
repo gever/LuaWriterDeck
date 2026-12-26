@@ -11,8 +11,11 @@
 #include <unistd.h>
 
 #include "board_pins.h"
+#include "diskio_impl.h"
+#include "diskio_sdmmc.h"
 #include "driver/sdmmc_host.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
@@ -34,6 +37,8 @@ static bool s_sd_mounted_app = false;
 static bool s_usb_msc_active = false;
 static volatile bool s_usb_attached = false;
 static volatile bool s_host_ejected = false;
+static portMUX_TYPE s_fmt_spinlock = portMUX_INITIALIZER_UNLOCKED;
+static storage_sd_format_status_t s_fmt_status = {0};
 
 static bool has_doc_extension(const char *name)
 {
@@ -273,6 +278,16 @@ esp_err_t storage_sd_mount(void)
 
     if (!storage_exists(STORAGE_SD_MOUNT)) {
         s_sd_mounted_app = false;
+        if (s_msc_hdl != NULL) {
+            tinyusb_msc_set_storage_mount_point(s_msc_hdl, TINYUSB_MSC_STORAGE_MOUNT_USB);
+            tinyusb_msc_delete_storage(s_msc_hdl);
+            s_msc_hdl = NULL;
+        }
+        if (s_card != NULL) {
+            sdmmc_host_deinit();
+            free(s_card);
+            s_card = NULL;
+        }
         return ESP_FAIL;
     }
 
@@ -306,6 +321,9 @@ esp_err_t storage_sd_unmount(void)
         return ESP_ERR_INVALID_STATE;
     }
     if (s_msc_hdl != NULL) {
+        if (!s_sd_mounted_app) {
+            tinyusb_msc_set_storage_mount_point(s_msc_hdl, TINYUSB_MSC_STORAGE_MOUNT_USB);
+        }
         esp_err_t err = tinyusb_msc_delete_storage(s_msc_hdl);
         if (err != ESP_OK) {
             return err;
@@ -319,6 +337,296 @@ esp_err_t storage_sd_unmount(void)
     }
     s_sd_mounted_app = false;
     return ESP_OK;
+}
+
+bool storage_sd_card_present(void)
+{
+    if (s_usb_msc_active || storage_sd_is_mounted() || s_card != NULL) {
+        return true;
+    }
+    bool fmt_active = false;
+    portENTER_CRITICAL(&s_fmt_spinlock);
+    fmt_active = s_fmt_status.active;
+    portEXIT_CRITICAL(&s_fmt_spinlock);
+    if (fmt_active) {
+        return true;
+    }
+    sdmmc_card_t *card = NULL;
+    if (sdmmc_probe_card(&card) == ESP_OK) {
+        sdmmc_host_deinit();
+        free(card);
+        return true;
+    }
+    return false;
+}
+
+static void set_fmt_progress(uint8_t percent, const char *stage)
+{
+    portENTER_CRITICAL(&s_fmt_spinlock);
+    s_fmt_status.percent = percent;
+    if (stage != NULL) {
+        strlcpy(s_fmt_status.stage, stage, sizeof(s_fmt_status.stage));
+    }
+    portEXIT_CRITICAL(&s_fmt_spinlock);
+}
+
+static void finish_fmt_status(bool ok, uint8_t percent, const char *stage, const char *error)
+{
+    portENTER_CRITICAL(&s_fmt_spinlock);
+    s_fmt_status.active = false;
+    s_fmt_status.done = true;
+    s_fmt_status.ok = ok;
+    s_fmt_status.percent = percent;
+    if (stage != NULL) {
+        strlcpy(s_fmt_status.stage, stage, sizeof(s_fmt_status.stage));
+    }
+    if (error != NULL) {
+        strlcpy(s_fmt_status.error, error, sizeof(s_fmt_status.error));
+    } else {
+        s_fmt_status.error[0] = '\0';
+    }
+    portEXIT_CRITICAL(&s_fmt_spinlock);
+}
+
+static esp_err_t zero_sector_range(sdmmc_card_t *card, size_t start_sector, size_t sector_count,
+                                   void *zero_buf, size_t buf_sectors)
+{
+    size_t done = 0;
+    while (done < sector_count) {
+        size_t chunk = sector_count - done;
+        if (chunk > buf_sectors) {
+            chunk = buf_sectors;
+        }
+        esp_err_t err = sdmmc_write_sectors(card, zero_buf, start_sector + done, chunk);
+        if (err != ESP_OK) {
+            return err;
+        }
+        done += chunk;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t erase_card_with_progress(sdmmc_card_t *card, size_t total_sectors,
+                                          void *zero_buf, size_t buf_sectors)
+{
+    const size_t chunks = (total_sectors >= 32) ? 32 : 1;
+    const size_t step = total_sectors / chunks;
+    bool use_write_fallback = false;
+
+    for (size_t i = 0; i < chunks; i++) {
+        size_t start = i * step;
+        size_t count = (i == chunks - 1) ? (total_sectors - start) : step;
+        if (count == 0) {
+            continue;
+        }
+        char msg[48];
+        uint8_t pct = (uint8_t)(5 + ((i * 70) / chunks));
+        snprintf(msg, sizeof(msg), "Erasing card (%u%%)...", (unsigned)(((i + 1) * 100) / chunks));
+        set_fmt_progress(pct, msg);
+
+        esp_err_t err = sdmmc_erase_sectors(card, start, count, SDMMC_ERASE_ARG);
+        if (err == ESP_ERR_NOT_SUPPORTED && i == 0) {
+            use_write_fallback = true;
+            break;
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "sdmmc_erase_sectors(%u, %u) failed: %s",
+                     (unsigned)start, (unsigned)count, esp_err_to_name(err));
+            return err;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    if (use_write_fallback) {
+        /* Fallback if CMD38 erase is unsupported: zero first 8 MiB and tail metadata */
+        size_t wipe_head = (total_sectors > 16384) ? 16384 : total_sectors;
+        const size_t wchunks = 16;
+        const size_t wstep = (wipe_head >= wchunks) ? (wipe_head / wchunks) : wipe_head;
+        for (size_t pos = 0, idx = 0; pos < wipe_head; pos += wstep, idx++) {
+            size_t cnt = (pos + wstep > wipe_head) ? (wipe_head - pos) : wstep;
+            char msg[48];
+            uint8_t pct = (uint8_t)(5 + ((idx * 65) / wchunks));
+            snprintf(msg, sizeof(msg), "Wiping sectors (%u%%)...", (unsigned)(((idx + 1) * 100) / wchunks));
+            set_fmt_progress(pct, msg);
+            esp_err_t err = zero_sector_range(card, pos, cnt, zero_buf, buf_sectors);
+            if (err != ESP_OK) {
+                return err;
+            }
+        }
+    }
+
+    return sdmmc_get_status(card);
+}
+
+static void sd_format_task(void *arg)
+{
+    bool erase = ((uintptr_t)arg != 0);
+    sdmmc_card_t *card = NULL;
+    BYTE pdrv = FF_DRV_NOT_USED;
+    void *workbuf = NULL;
+    void *zero_buf = NULL;
+
+    set_fmt_progress(2, "Unmounting MicroSD...");
+    esp_err_t err = storage_sd_unmount();
+    if (err != ESP_OK) {
+        finish_fmt_status(false, 0, "Unmount failed", esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+
+    set_fmt_progress(5, "Probing MicroSD...");
+    err = sdmmc_probe_card(&card);
+    if (err != ESP_OK || card == NULL) {
+        finish_fmt_status(false, 0, "No MicroSD card", "No MicroSD card detected");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    size_t sector_size = card->csd.sector_size ? card->csd.sector_size : 512;
+    size_t total_sectors = card->csd.capacity;
+    size_t buf_sectors = 32;
+    zero_buf = heap_caps_calloc(1, buf_sectors * sector_size, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (zero_buf == NULL) {
+        buf_sectors = 8;
+        zero_buf = heap_caps_calloc(1, buf_sectors * sector_size, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    }
+    if (zero_buf == NULL) {
+        sdmmc_host_deinit();
+        free(card);
+        finish_fmt_status(false, 0, "Out of memory", "DMA buffer alloc failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (erase) {
+        err = erase_card_with_progress(card, total_sectors, zero_buf, buf_sectors);
+        if (err != ESP_OK) {
+            free(zero_buf);
+            sdmmc_host_deinit();
+            free(card);
+            finish_fmt_status(false, 0, "Erase failed", esp_err_to_name(err));
+            vTaskDelete(NULL);
+            return;
+        }
+    }
+
+    /* Always clear MBR + primary/backup GPT headers regardless of prior card format */
+    set_fmt_progress(erase ? 78 : 20, "Clearing partition table...");
+    size_t head_clear = (total_sectors > 34) ? 34 : total_sectors;
+    err = zero_sector_range(card, 0, head_clear, zero_buf, buf_sectors);
+    if (err == ESP_OK && total_sectors > 68) {
+        err = zero_sector_range(card, total_sectors - 33, 33, zero_buf, buf_sectors);
+    }
+    free(zero_buf);
+    zero_buf = NULL;
+    if (err != ESP_OK) {
+        sdmmc_host_deinit();
+        free(card);
+        finish_fmt_status(false, 0, "Write failed", esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+
+    set_fmt_progress(erase ? 82 : 35, "Formatting FAT32...");
+    if (ff_diskio_get_drive(&pdrv) != ESP_OK || pdrv == FF_DRV_NOT_USED) {
+        sdmmc_host_deinit();
+        free(card);
+        finish_fmt_status(false, 0, "Format failed", "No free FatFs drive slot");
+        vTaskDelete(NULL);
+        return;
+    }
+    ff_diskio_register_sdmmc(pdrv, card);
+
+    size_t workbuf_size = 32768;
+    workbuf = ff_memalloc(workbuf_size);
+    if (workbuf == NULL) {
+        workbuf_size = 4096;
+        workbuf = ff_memalloc(workbuf_size);
+    }
+    if (workbuf == NULL) {
+        ff_diskio_unregister(pdrv);
+        sdmmc_host_deinit();
+        free(card);
+        finish_fmt_status(false, 0, "Out of memory", "FatFs workbuf alloc failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    char drv[3] = {(char)('0' + pdrv), ':', 0};
+    MKFS_PARM opt = {
+        .fmt = FM_FAT32,
+        .n_fat = 2,
+        .align = 0,
+        .n_root = 0,
+        .au_size = 0,
+    };
+    FRESULT fres = f_mkfs(drv, &opt, workbuf, (UINT)workbuf_size);
+    if (fres == FR_MKFS_ABORTED) {
+        /* Fallback to auto FAT16/FAT12 for tiny (<64 MB) cards */
+        opt.fmt = FM_ANY;
+        fres = f_mkfs(drv, &opt, workbuf, (UINT)workbuf_size);
+    }
+
+    ff_memfree(workbuf);
+    workbuf = NULL;
+    ff_diskio_unregister(pdrv);
+    sdmmc_host_deinit();
+    free(card);
+    card = NULL;
+
+    if (fres != FR_OK) {
+        char emsg[64];
+        snprintf(emsg, sizeof(emsg), "f_mkfs error (%d)", (int)fres);
+        finish_fmt_status(false, 0, "Format failed", emsg);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    set_fmt_progress(94, "Mounting MicroSD...");
+    err = storage_sd_mount();
+    if (err != ESP_OK) {
+        finish_fmt_status(false, 94, "Mount failed", esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+
+    ESP_LOGI(TAG, "MicroSD formatted successfully (erase=%d)", erase ? 1 : 0);
+    finish_fmt_status(true, 100, "Complete", NULL);
+    vTaskDelete(NULL);
+}
+
+esp_err_t storage_sd_format_start(bool erase)
+{
+    if (s_usb_msc_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    portENTER_CRITICAL(&s_fmt_spinlock);
+    if (s_fmt_status.active) {
+        portEXIT_CRITICAL(&s_fmt_spinlock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    memset(&s_fmt_status, 0, sizeof(s_fmt_status));
+    s_fmt_status.active = true;
+    strlcpy(s_fmt_status.stage, "Starting...", sizeof(s_fmt_status.stage));
+    portEXIT_CRITICAL(&s_fmt_spinlock);
+
+    BaseType_t ok = xTaskCreate(sd_format_task, "sd_fmt", 6144, (void *)(uintptr_t)(erase ? 1 : 0), 4, NULL);
+    if (ok != pdPASS) {
+        finish_fmt_status(false, 0, "Failed to start", "Task alloc failed");
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+void storage_sd_format_status(storage_sd_format_status_t *out_status)
+{
+    if (out_status == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&s_fmt_spinlock);
+    *out_status = s_fmt_status;
+    portEXIT_CRITICAL(&s_fmt_spinlock);
 }
 
 esp_err_t storage_sd_info(uint64_t *total_bytes, uint64_t *free_bytes)

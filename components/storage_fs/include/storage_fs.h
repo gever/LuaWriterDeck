@@ -52,9 +52,22 @@ esp_err_t storage_file_crc32(const char *path, uint32_t *out_crc, size_t *out_si
 
 esp_err_t storage_sd_init(void);
 bool storage_sd_is_mounted(void);
+bool storage_sd_card_present(void);
 esp_err_t storage_sd_mount(void);
 esp_err_t storage_sd_unmount(void);
 esp_err_t storage_sd_info(uint64_t *total_bytes, uint64_t *free_bytes);
+
+typedef struct {
+    bool active;
+    bool done;
+    bool ok;
+    uint8_t percent;
+    char stage[48];
+    char error[64];
+} storage_sd_format_status_t;
+
+esp_err_t storage_sd_format_start(bool erase);
+void storage_sd_format_status(storage_sd_format_status_t *out_status);
 
 /** Mirror one file from /lfs/projects/<project>/<file> to /sdcard/projects/ if changed. */
 esp_err_t storage_sd_mirror_file(const char *project, const char *filename);

@@ -6,7 +6,7 @@ Looking at the screen in default landscape orientation, the three buttons along 
 
 | Position | Label | Function |
 | :--- | :--- | :--- |
-| **Left** | **`KEY`** | Short press: cycle fonts (or exit USB-C Drive Mode). Long press (≥ 0.7 s): toggle landscape / portrait. |
+| **Left** | **`KEY`** | Short press: cycle fonts (or exit USB-C Drive Mode). Long press (≥ 0.7 s): toggle Light / Dark Mode. |
 | **Middle** | **`PWR`** | Short press: power on. Long press (~2 s): power off. |
 | **Right** | **`BOOT`** | Short press: scan & pair BLE keyboard. Long press (≥ 0.7 s): forget paired keyboards. |
 

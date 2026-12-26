@@ -453,6 +453,45 @@ static int l_sd_mounted(lua_State *L)
     return 1;
 }
 
+static int l_sd_card_present(lua_State *L)
+{
+    lua_pushboolean(L, storage_sd_card_present());
+    return 1;
+}
+
+static int l_sd_format_start(lua_State *L)
+{
+    bool erase = lua_toboolean(L, 1);
+    esp_err_t err = storage_sd_format_start(erase);
+    if (err != ESP_OK) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, esp_err_to_name(err));
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_sd_format_status(lua_State *L)
+{
+    storage_sd_format_status_t st = {0};
+    storage_sd_format_status(&st);
+    lua_createtable(L, 0, 6);
+    lua_pushboolean(L, st.active);
+    lua_setfield(L, -2, "active");
+    lua_pushboolean(L, st.done);
+    lua_setfield(L, -2, "done");
+    lua_pushboolean(L, st.ok);
+    lua_setfield(L, -2, "ok");
+    lua_pushinteger(L, st.percent);
+    lua_setfield(L, -2, "percent");
+    lua_pushstring(L, st.stage);
+    lua_setfield(L, -2, "stage");
+    lua_pushstring(L, st.error);
+    lua_setfield(L, -2, "error");
+    return 1;
+}
+
 static int l_sd_mount(lua_State *L)
 {
     lua_pushboolean(L, storage_sd_mount() == ESP_OK);
@@ -544,8 +583,11 @@ static int l_sd_snapshot_doc(lua_State *L)
 
 static const luaL_Reg sd_lib[] = {
     {"mounted", l_sd_mounted},
+    {"card_present", l_sd_card_present},
     {"mount", l_sd_mount},
     {"unmount", l_sd_unmount},
+    {"format_start", l_sd_format_start},
+    {"format_status", l_sd_format_status},
     {"info", l_sd_info},
     {"mirror_file", l_sd_mirror_file},
     {"mirror_all", l_sd_mirror_all},
