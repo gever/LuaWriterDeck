@@ -37,6 +37,17 @@ typedef struct {
 
 static QueueHandle_t s_input_queue = NULL;
 static const rlcd_font_t *s_active_font = NULL;
+static volatile bool s_repl_exec_active = false;
+static volatile bool s_repl_abort_req = false;
+
+static void repl_abort_hook(lua_State *L, lua_Debug *ar)
+{
+    (void)ar;
+    if (s_repl_abort_req) {
+        s_repl_abort_req = false;
+        luaL_error(L, "interrupted");
+    }
+}
 
 const rlcd_font_t *lua_bindings_active_font(void)
 {
@@ -67,6 +78,12 @@ void lua_runtime_push_button(const board_btn_event_t *evt)
 void lua_runtime_push_key(const ble_hid_key_event_t *evt)
 {
     if (s_input_queue == NULL || evt == NULL) {
+        return;
+    }
+    if (s_repl_exec_active && evt->pressed &&
+        (evt->modifiers & (BLE_HID_MOD_LCTRL | BLE_HID_MOD_RCTRL)) != 0 &&
+        evt->usage == 0x06) {
+        s_repl_abort_req = true;
         return;
     }
     lua_input_event_t item = {.type = IN_EVT_KEY, .key = *evt};
@@ -176,6 +193,61 @@ static int l_display_vline(lua_State *L)
     return 0;
 }
 
+static int l_display_line(lua_State *L)
+{
+    int x0 = (int)luaL_checkinteger(L, 1);
+    int y0 = (int)luaL_checkinteger(L, 2);
+    int x1 = (int)luaL_checkinteger(L, 3);
+    int y1 = (int)luaL_checkinteger(L, 4);
+    bool black = lua_isnone(L, 5) ? true : lua_toboolean(L, 5);
+    rlcd_draw_line((int16_t)x0, (int16_t)y0, (int16_t)x1, (int16_t)y1, black);
+    return 0;
+}
+
+static int l_display_circle(lua_State *L)
+{
+    int cx = (int)luaL_checkinteger(L, 1);
+    int cy = (int)luaL_checkinteger(L, 2);
+    int r = (int)luaL_checkinteger(L, 3);
+    bool black = lua_isnone(L, 4) ? true : lua_toboolean(L, 4);
+    bool fill = lua_toboolean(L, 5);
+    if (fill) {
+        rlcd_fill_circle((int16_t)cx, (int16_t)cy, (int16_t)r, black);
+    } else {
+        rlcd_draw_circle((int16_t)cx, (int16_t)cy, (int16_t)r, black);
+    }
+    return 0;
+}
+
+static int l_display_target(lua_State *L)
+{
+    if (lua_isnoneornil(L, 1)) {
+        lua_pushstring(L, rlcd_get_target_canvas() ? "canvas" : "screen");
+        return 1;
+    }
+    const char *tgt = luaL_checkstring(L, 1);
+    bool use_canvas = false;
+    if (strcmp(tgt, "canvas") == 0) {
+        use_canvas = true;
+    } else if (strcmp(tgt, "screen") != 0) {
+        return luaL_error(L, "invalid target '%s' (expected 'screen' or 'canvas')", tgt);
+    }
+    esp_err_t err = rlcd_set_target_canvas(use_canvas);
+    if (err != ESP_OK) {
+        return luaL_error(L, "display.target failed: %s", esp_err_to_name(err));
+    }
+    return 0;
+}
+
+static int l_display_canvas_blit(lua_State *L)
+{
+    esp_err_t err = rlcd_canvas_blit();
+    if (err != ESP_OK) {
+        return luaL_error(L, "display.canvas_blit failed: %s", esp_err_to_name(err));
+    }
+    return 0;
+}
+
 static int l_display_text(lua_State *L)
 {
     int x = (int)luaL_checkinteger(L, 1);
@@ -254,6 +326,10 @@ static const luaL_Reg display_lib[] = {
     {"rect", l_display_rect},
     {"hline", l_display_hline},
     {"vline", l_display_vline},
+    {"line", l_display_line},
+    {"circle", l_display_circle},
+    {"target", l_display_target},
+    {"canvas_blit", l_display_canvas_blit},
     {"text", l_display_text},
     {"measure", l_display_measure},
     {"font", l_display_font},
@@ -351,7 +427,35 @@ static int l_sys_sleep_ms(lua_State *L)
 {
     lua_Integer ms = luaL_checkinteger(L, 1);
     if (ms > 0) {
-        vTaskDelay(pdMS_TO_TICKS((uint32_t)ms));
+        if (!s_repl_exec_active) {
+            vTaskDelay(pdMS_TO_TICKS((uint32_t)ms));
+        } else {
+            lua_Integer rem = ms;
+            while (rem > 0) {
+                if (s_repl_abort_req) {
+                    s_repl_abort_req = false;
+                    return luaL_error(L, "interrupted");
+                }
+                lua_Integer chunk = (rem > 20) ? 20 : rem;
+                vTaskDelay(pdMS_TO_TICKS((uint32_t)chunk));
+                rem -= chunk;
+            }
+        }
+    }
+    return 0;
+}
+
+static int l_sys_repl_exec(lua_State *L)
+{
+    bool active = lua_toboolean(L, 1);
+    if (active) {
+        s_repl_abort_req = false;
+        s_repl_exec_active = true;
+        lua_sethook(L, repl_abort_hook, LUA_MASKCOUNT, 4096);
+    } else {
+        s_repl_exec_active = false;
+        s_repl_abort_req = false;
+        lua_sethook(L, NULL, 0, 0);
     }
     return 0;
 }
@@ -368,6 +472,7 @@ static const luaL_Reg sys_lib[] = {
     {"uptime_ms", l_sys_uptime_ms},
     {"free_mem", l_sys_free_mem},
     {"sleep_ms", l_sys_sleep_ms},
+    {"repl_exec", l_sys_repl_exec},
     {"log", l_sys_log},
     {NULL, NULL},
 };

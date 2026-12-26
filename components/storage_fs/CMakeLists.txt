@@ -5,6 +5,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     EMBED_FILES
         "../../main/CMD_type.lua"
+        "../../test/turtle_test.lua"
     REQUIRES
         joltwallet__littlefs
         espressif__esp_tinyusb

@@ -165,7 +165,8 @@ Saves any unsaved editor edits and opens an interactive Lua 5.4 shell rendered i
 - **Filesystem Operations:** `mkdir <dir>`, `touch <file>`, `cp <src> <dst>`, `mv <src> <dst>`, `rm [-r] <path>` *(works across `/lfs` and `/sdcard` when mounted; `/lfs/.state`, `/lfs/projects/_lua`, and mount roots are protected from removal)*
 - **Running & Editing Scripts:** `run <file.lua>` (or `dofile("<file.lua>")` / `loadfile(...)`) resolves relative paths against `cwd` (falling back to `/lfs/projects/_lua/`) and prints return values or stack traces; **`edit <file.lua>`** opens the script (creating it in `/lfs/projects/_lua/` if needed) in the full text editor (`Ctrl+P` → **Lua REPL** saves and returns to the REPL)
 - **Custom `CMD_` Commands:** Any `/lfs/projects/_lua/CMD_<name>.lua` file is automatically discovered when the REPL starts and can be invoked directly as `<name> [args...]` (arguments arrive via `...`). Includes built-in **`CMD_type.lua`** (`type <file> [delay_ms] [max_bytes]`), which prints a file character-by-character with a typewriter delay while leaving Lua's `type(x)` function intact.
-- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+Q` Folders view, visible inside the REPL, pre-seeded with `CMD_type.lua`, and backed up to `/sdcard/mirror/_lua` (or imported via `/sdcard/import/*.lua`)
+- **Turtle Graphics & Canvas View (`turtle` / `display`):** Includes a Batch Mode **`turtle`** graphics library (`turtle.reset`, `fd`, `bk`, `lt`, `rt`, `setpos`, `circle`, `dot`, `write`, `turtle.update`, `turtle.done`) backed by a persistent 15 KB offscreen canvas, plus `display.line()` and `display.circle()`. Press **`F4`** in the REPL to view the canvas anytime, or **`Esc`/`Space`/`Enter`/`F4`/`KEY`** to return from Canvas View to the REPL. Press **`Ctrl+C`** to interrupt running scripts, or run `run turtle_test` for a built-in showcase and benchmark. See [REPL_Guide.md](REPL_Guide.md) for the full programmer's reference.
+- **Hidden Script Folder (`_lua`):** `/lfs/projects/_lua` is created automatically at boot and when opening the REPL; it is hidden from the `Ctrl+Q` Folders view, visible inside the REPL, pre-seeded with `CMD_type.lua` and `turtle_test.lua`, and backed up to `/sdcard/mirror/_lua` (or imported via `/sdcard/import/*.lua`)
 - **Exit:** Type **`exit`** (or `exit()`, `quit`, `Ctrl+D` on an empty line) to return to the editor
 
 #### REPL Keys
@@ -174,9 +175,10 @@ Saves any unsaved editor edits and opens an interactive Lua 5.4 shell rendered i
 | **`Enter`** / **`KP_Enter`** | Run command or evaluate Lua expression/statement |
 | **`Up`** / **`Down`** | Browse command history *(up to 32 entries; repeats when held)* |
 | **`PageUp`** / **`PageDown`** | Scroll output buffer *(repeats when held)* |
+| **`F4`** | Switch to **Canvas View** to inspect the persistent turtle canvas *(press `Esc`/`Space`/`Enter`/`F4`/`KEY` to return)* |
 | **`Left`** / **`Right`** / **`Home`** / **`End`** | Move cursor on the input line *(or `Ctrl+A` / `Ctrl+E`)* |
 | **`Ctrl+L`** | Clear REPL output buffer |
-| **`Ctrl+C`** / **`Esc`** | Clear current line and cancel multi-line continuation |
+| **`Ctrl+C`** / **`Esc`** | Clear current line, cancel multi-line continuation, or interrupt a running script |
 | **`Ctrl+D`** | Exit REPL when input line is empty |
 | **`Ctrl+P`** | Open Settings menu (Theme / Rotation / BLE / Storage) and return to REPL |
 
@@ -206,7 +208,7 @@ LuaWriterDeck includes 9 pre-rendered bitmap fonts (chosen via `KEY` short press
 
 On first boot, LittleFS is mounted at `/lfs` (starting at the **Folders** browser) and seeded with:
 - `/lfs/projects/MyNovel/chapter1.txt` — Starter document.
-- `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` (hidden from Folders view, visible in Lua REPL, mirrored to `/sdcard/mirror/_lua/`).
+- `/lfs/projects/_lua/` — Hidden Lua script directory pre-seeded with `CMD_type.lua` and `turtle_test.lua` (hidden from Folders view, visible in Lua REPL, mirrored to `/sdcard/mirror/_lua/`).
 - `/lfs/.state/session.cfg` — Saved session metadata (`project`, `file`, `cursor`, `top_line`, `font`, `rotation`, `dark_mode`).
 - `/lfs/.state/journal.wal` — Write-ahead edit journal (created on unsaved edits, cleared after atomic save).
 - `/sdcard/mirror/` — Non-destructive outbound mirror of `/lfs/projects/` (device → SD only).

@@ -17,6 +17,8 @@ static bool s_mounted = false;
 
 extern const uint8_t cmd_type_lua_start[]     asm("_binary_CMD_type_lua_start");
 extern const uint8_t cmd_type_lua_end[]       asm("_binary_CMD_type_lua_end");
+extern const uint8_t turtle_test_lua_start[]  asm("_binary_turtle_test_lua_start");
+extern const uint8_t turtle_test_lua_end[]    asm("_binary_turtle_test_lua_end");
 
 esp_err_t storage_fs_init(void)
 {
@@ -60,6 +62,15 @@ esp_err_t storage_fs_init(void)
         storage_mkdir_p(STORAGE_PROJECTS "/_lua");
         if (storage_write_atomic(cmd_type_path, cmd_type_lua_start, ct_len) == ESP_OK) {
             ESP_LOGI(TAG, "Seeded %s (%u bytes)", cmd_type_path, (unsigned)ct_len);
+        }
+    }
+
+    const char *turtle_test_path = STORAGE_PROJECTS "/_lua/turtle_test.lua";
+    if (!storage_exists(turtle_test_path)) {
+        size_t tt_len = (size_t)(turtle_test_lua_end - turtle_test_lua_start);
+        storage_mkdir_p(STORAGE_PROJECTS "/_lua");
+        if (storage_write_atomic(turtle_test_path, turtle_test_lua_start, tt_len) == ESP_OK) {
+            ESP_LOGI(TAG, "Seeded %s (%u bytes)", turtle_test_path, (unsigned)tt_len);
         }
     }
 

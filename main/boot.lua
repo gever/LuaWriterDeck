@@ -37,7 +37,7 @@ local state = {
     dark_mode = false,
     doc = nil,
 
-    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "sd_import_collision" | "sd_format_confirm" | "sd_format_countdown" | "sd_format_progress" | "usb_msc" | "repl"
+    mode = "edit", -- "edit" | "find" | "goto" | "browser" | "new_item" | "rename_item" | "confirm_delete" | "menu" | "sd_import_collision" | "sd_format_confirm" | "sd_format_countdown" | "sd_format_progress" | "usb_msc" | "repl" | "canvas"
     status_msg = nil,
     status_until = 0,
     last_edit_ms = 0,
@@ -100,6 +100,9 @@ local state = {
         inline_open = false,
         last_live_flush_ms = 0,
         return_mode = "edit",
+        gfx_flushed = false,
+        canvas_ready = false,
+        exec_depth = 0,
     },
 }
 
@@ -305,6 +308,12 @@ end
 local REPL_MAX_LINES   = 200
 local REPL_MAX_HISTORY = 32
 local draw_repl_live = nil
+local turtle_module = nil
+local present_turtle_canvas = nil
+
+local function theme_colors()
+    return not state.dark_mode, state.dark_mode
+end
 
 local function repl_log(msg)
     local r = state.repl
@@ -396,12 +405,36 @@ end
 
 local function exit_repl()
     local target = state.repl.return_mode or (state.doc and "edit" or "browser")
-    if target == "repl" or target == "menu" or target == "usb_msc" or (target == "edit" and not state.doc) then
+    if target == "repl" or target == "canvas" or target == "menu" or target == "usb_msc" or (target == "edit" and not state.doc) then
         target = state.doc and "edit" or "browser"
     end
     state.repl.multi = nil
     state.mode = target
     set_status("Exited REPL", 1500)
+end
+
+local function repl_call_user(fn, ...)
+    local r = state.repl
+    local top_level = (r.exec_depth == 0)
+    if top_level then
+        r.gfx_flushed = false
+        sys.repl_exec(true)
+    end
+    r.exec_depth = r.exec_depth + 1
+    local args = table.pack(...)
+    local res = table.pack(xpcall(function()
+        return fn(table.unpack(args, 1, args.n))
+    end, debug.traceback))
+    r.exec_depth = r.exec_depth - 1
+    if top_level then
+        sys.repl_exec(false)
+        display.target("screen")
+        if r.gfx_flushed and state.mode == "repl" then
+            state.mode = "canvas"
+            r.gfx_flushed = false
+        end
+    end
+    return res
 end
 
 local function repl_init_env()
@@ -646,10 +679,7 @@ local function repl_init_env()
             repl_log("run error: " .. tostring(lerr))
             return nil
         end
-        local args = table.pack(...)
-        local res = table.pack(xpcall(function()
-            return fn(table.unpack(args, 1, args.n))
-        end, debug.traceback))
+        local res = repl_call_user(fn, ...)
         if not res[1] then
             repl_log(tostring(res[2]))
             return nil
@@ -706,14 +736,29 @@ local function repl_init_env()
         repl_scan_cmds()
         repl_log("FS: pwd, cd [d], ls [d], cat <f>, mkdir <d>, touch <f>, cp <s> <d>, mv <s> <d>, rm [-r] <p>, df")
         repl_log("Lua: run <file.lua>, edit <file.lua>, dofile, loadfile, clear, exit")
+        repl_log("Gfx: turtle (fd/bk/lt/rt/update/done), display.line/circle, F4=Canvas")
         local ucmds = {}
         for name in pairs(r.user_cmds) do ucmds[#ucmds + 1] = name end
         table.sort(ucmds)
         if #ucmds > 0 then
             repl_log("User (_lua/CMD_*): " .. table.concat(ucmds, ", "))
         end
-        repl_log("Keys: Up/Dn Hist, PgUp/Dn Scroll, ^L Clr, ^C Cancel, ^P Menu")
+        repl_log("Keys: Up/Dn Hist, PgUp/Dn Scroll, F4 Gfx, ^L Clr, ^C Cancel, ^P Menu")
     end
+
+    local repl_display = setmetatable({
+        flush = function()
+            display.flush()
+            r.gfx_flushed = true
+        end,
+    }, { __index = display })
+
+    local repl_input = setmetatable({
+        poll = function(ms)
+            r.gfx_flushed = false
+            return input.poll(ms)
+        end,
+    }, { __index = input })
 
     env = {
         print = repl_print,
@@ -737,6 +782,9 @@ local function repl_init_env()
         help = cmd_help,
         exit = exit_repl,
         quit = exit_repl,
+        display = repl_display,
+        input = repl_input,
+        turtle = turtle_module,
         io = setmetatable({
             write = function(...)
                 local out = {}
@@ -876,7 +924,7 @@ local function repl_eval_line(raw_line)
     end
 
     r.multi = nil
-    local res = table.pack(xpcall(fn, debug.traceback))
+    local res = repl_call_user(fn)
     if not res[1] then
         repl_log(tostring(res[2]))
     elseif is_expr and res.n > 1 then
@@ -906,7 +954,7 @@ local function enter_repl()
     end
     local prev = (state.mode == "menu") and (state.menu_return_mode or "edit") or state.mode
     if prev ~= "repl" then
-        if prev == "usb_msc" or prev == "menu" then
+        if prev == "usb_msc" or prev == "menu" or prev == "canvas" then
             prev = state.doc and "edit" or "browser"
         end
         r.return_mode = prev
@@ -1233,6 +1281,14 @@ end
 local function close_menu(next_mode)
     state.menu_stack = {}
     state.menu_page = "root"
+    if next_mode == "canvas" then
+        if state.repl.canvas_ready and present_turtle_canvas then
+            state.mode = "canvas"
+            present_turtle_canvas()
+            return
+        end
+        next_mode = "repl"
+    end
     state.mode = next_mode
 end
 
@@ -1322,8 +1378,495 @@ local function truncate_to_width(s, max_w)
     return s
 end
 
-local function theme_colors()
-    return not state.dark_mode, state.dark_mode
+-- ==================== Turtle Graphics (Batch Mode) ====================
+
+do
+    local active_turtles = setmetatable({}, { __mode = "k" })
+    local canvas_bg = nil
+
+    local d_line   = display.line
+    local d_circle = display.circle
+    local d_clear  = display.clear
+    local d_text   = display.text
+    local d_target = display.target
+    local d_blit   = display.canvas_blit
+    local d_flush  = display.flush
+    local d_width  = display.width
+    local d_height = display.height
+    local d_font   = display.font
+    local d_set_font = display.set_font
+    local m_sin    = math.sin
+    local m_cos    = math.cos
+    local m_floor  = math.floor
+    local m_abs    = math.abs
+    local m_max    = math.max
+    local m_min    = math.min
+    local m_ceil   = math.ceil
+    local m_pi     = math.pi
+    local RAD_PER_DEG = m_pi / 180.0
+
+    local function parse_color(c, default_val)
+        local fg, bg = theme_colors()
+        if c == nil then return default_val end
+        if type(c) == "boolean" then return c end
+        if type(c) == "number" then return c ~= 0 end
+        if type(c) == "string" then
+            local lc = c:lower()
+            if lc == "black" or lc == "b" or lc == "ink" or lc == "1" then return true end
+            if lc == "white" or lc == "w" or lc == "0" then return false end
+            if lc == "fg" then return fg end
+            if lc == "bg" then return bg end
+        end
+        return default_val
+    end
+
+    local function init_canvas()
+        local _, bg = theme_colors()
+        canvas_bg = bg
+        d_target("canvas")
+        d_clear(canvas_bg)
+        d_target("screen")
+        state.repl.canvas_ready = true
+    end
+
+    local function ensure_canvas()
+        if not state.repl.canvas_ready then
+            init_canvas()
+        end
+    end
+
+    local function draw_thick_segment(px0, py0, px1, py1, size, col)
+        d_line(px0, py0, px1, py1, col)
+        if size <= 1 then return end
+        local r = m_max(1, m_floor(size * 0.5))
+        local dx = px1 - px0
+        local dy = py1 - py0
+        local steps = m_max(m_abs(dx), m_abs(dy))
+        if steps == 0 then
+            d_circle(px0, py0, r, col, true)
+            return
+        end
+        local stride = m_max(1, m_floor(r * 0.6))
+        for i = 0, steps, stride do
+            local ix = m_floor(px0 + (dx * i) / steps + 0.5)
+            local iy = m_floor(py0 + (dy * i) / steps + 0.5)
+            d_circle(ix, iy, r, col, true)
+        end
+        d_circle(px1, py1, r, col, true)
+    end
+
+    local function draw_turtle_cursor(t)
+        if not t._visible then return end
+        local cx = d_width() * 0.5
+        local cy = d_height() * 0.5
+        local px = m_floor(cx + t._x + 0.5)
+        local py = m_floor(cy - t._y + 0.5)
+        local rad = t._heading * RAD_PER_DEG
+        local fx = m_sin(rad)
+        local fy = -m_cos(rad)
+        local rx = -fy
+        local ry = fx
+        local col = t._pencolor
+        if col == nil then
+            col = theme_colors()
+        end
+        local tx = m_floor(px + fx * 7 + 0.5)
+        local ty = m_floor(py + fy * 7 + 0.5)
+        local lx = m_floor(px - fx * 4 - rx * 4 + 0.5)
+        local ly = m_floor(py - fy * 4 - ry * 4 + 0.5)
+        local rrx = m_floor(px - fx * 4 + rx * 4 + 0.5)
+        local rry = m_floor(py - fy * 4 + ry * 4 + 0.5)
+        d_line(tx, ty, lx, ly, col)
+        d_line(lx, ly, rrx, rry, col)
+        d_line(rrx, rry, tx, ty, col)
+    end
+
+    present_turtle_canvas = function()
+        ensure_canvas()
+        d_target("screen")
+        d_blit()
+        for t in pairs(active_turtles) do
+            draw_turtle_cursor(t)
+        end
+        d_flush()
+    end
+
+    local Turtle = {}
+    Turtle.__index = Turtle
+
+    local function new_turtle_obj()
+        local fg = theme_colors()
+        local t = setmetatable({
+            _x = 0.0,
+            _y = 0.0,
+            _heading = 0.0,
+            _down = true,
+            _pencolor = fg,
+            _pensize = 1,
+            _visible = true,
+        }, Turtle)
+        active_turtles[t] = true
+        return t
+    end
+
+    local function draw_to(t, nx, ny)
+        if t._down then
+            if not state.repl.canvas_ready then init_canvas() end
+            local cx = d_width() * 0.5
+            local cy = d_height() * 0.5
+            local px0 = m_floor(cx + t._x + 0.5)
+            local py0 = m_floor(cy - t._y + 0.5)
+            local px1 = m_floor(cx + nx + 0.5)
+            local py1 = m_floor(cy - ny + 0.5)
+            d_target("canvas")
+            if t._pensize <= 1 then
+                d_line(px0, py0, px1, py1, t._pencolor)
+            else
+                draw_thick_segment(px0, py0, px1, py1, t._pensize, t._pencolor)
+            end
+            d_target("screen")
+        end
+        t._x = nx
+        t._y = ny
+    end
+
+    function Turtle:setpos(x, y)
+        draw_to(self, tonumber(x) or self._x, tonumber(y) or self._y)
+    end
+    Turtle.setposition = Turtle.setpos
+    Turtle.goto_xy = Turtle.setpos
+
+    function Turtle:setx(x)
+        draw_to(self, tonumber(x) or self._x, self._y)
+    end
+
+    function Turtle:sety(y)
+        draw_to(self, self._x, tonumber(y) or self._y)
+    end
+
+    function Turtle:forward(dist)
+        local d = tonumber(dist) or 0
+        local rad = self._heading * RAD_PER_DEG
+        draw_to(self, self._x + d * m_sin(rad), self._y + d * m_cos(rad))
+    end
+    Turtle.fd = Turtle.forward
+
+    function Turtle:backward(dist)
+        self:forward(-(tonumber(dist) or 0))
+    end
+    Turtle.bk = Turtle.backward
+    Turtle.back = Turtle.backward
+
+    function Turtle:right(deg)
+        self._heading = (self._heading + (tonumber(deg) or 0)) % 360
+    end
+    Turtle.rt = Turtle.right
+
+    function Turtle:left(deg)
+        self._heading = (self._heading - (tonumber(deg) or 0)) % 360
+    end
+    Turtle.lt = Turtle.left
+
+    function Turtle:setheading(deg)
+        self._heading = (tonumber(deg) or 0) % 360
+    end
+    Turtle.seth = Turtle.setheading
+
+    function Turtle:home()
+        self:setpos(0, 0)
+        self._heading = 0.0
+    end
+
+    function Turtle:penup()
+        self._down = false
+    end
+    Turtle.pu = Turtle.penup
+    Turtle.up = Turtle.penup
+
+    function Turtle:pendown()
+        self._down = true
+    end
+    Turtle.pd = Turtle.pendown
+    Turtle.down = Turtle.pendown
+
+    function Turtle:isdown()
+        return self._down
+    end
+
+    function Turtle:pencolor(c)
+        if c == nil then return self._pencolor end
+        self._pencolor = parse_color(c, self._pencolor)
+        return self._pencolor
+    end
+
+    function Turtle:pensize(w)
+        if w == nil then return self._pensize end
+        local n = m_floor(tonumber(w) or 1)
+        self._pensize = m_max(1, m_min(16, n))
+        return self._pensize
+    end
+    Turtle.width = Turtle.pensize
+
+    function Turtle:dot(diameter, color)
+        local d = tonumber(diameter)
+        if d == nil then
+            d = m_max(self._pensize + 4, self._pensize * 2)
+        end
+        local r = m_max(0, m_floor(d * 0.5))
+        local col = parse_color(color, self._pencolor)
+        if not state.repl.canvas_ready then init_canvas() end
+        local px = m_floor(d_width() * 0.5 + self._x + 0.5)
+        local py = m_floor(d_height() * 0.5 - self._y + 0.5)
+        d_target("canvas")
+        d_circle(px, py, r, col, true)
+        d_target("screen")
+    end
+
+    function Turtle:circle(radius, extent, steps)
+        local r = tonumber(radius) or 0
+        local ext = (extent == nil) and 360 or (tonumber(extent) or 0)
+        if r == 0 or ext == 0 then return end
+        local abs_r = m_abs(r)
+
+        if steps == nil and m_abs(ext) == 360 and self._pensize <= 1 then
+            if self._down then
+                if not state.repl.canvas_ready then init_canvas() end
+                local rad = self._heading * RAD_PER_DEG
+                local cx_t = self._x - r * m_cos(rad)
+                local cy_t = self._y + r * m_sin(rad)
+                local cpx = m_floor(d_width() * 0.5 + cx_t + 0.5)
+                local cpy = m_floor(d_height() * 0.5 - cy_t + 0.5)
+                d_target("canvas")
+                d_circle(cpx, cpy, m_floor(abs_r + 0.5), self._pencolor, false)
+                d_target("screen")
+            end
+            return
+        end
+
+        local n = steps and m_max(3, m_floor(tonumber(steps))) or nil
+        if not n then
+            local arc_len = 2 * m_pi * abs_r * (m_abs(ext) / 360)
+            n = m_max(12, m_min(180, m_ceil(arc_len / 4)))
+        end
+        local dir = (r >= 0) and -1 or 1
+        local sign_ext = (ext >= 0) and 1 or -1
+        local step_ang = (ext / n) * dir
+        local step_len = sign_ext * 2 * abs_r * m_sin((m_abs(ext) / (2 * n)) * RAD_PER_DEG)
+
+        local h = (self._heading + step_ang * 0.5) % 360
+        local x = self._x
+        local y = self._y
+        if self._down then
+            if not state.repl.canvas_ready then init_canvas() end
+            local cx = d_width() * 0.5
+            local cy = d_height() * 0.5
+            local size = self._pensize
+            local col = self._pencolor
+            d_target("canvas")
+            for i = 1, n do
+                local rad = h * RAD_PER_DEG
+                local nx = x + step_len * m_sin(rad)
+                local ny = y + step_len * m_cos(rad)
+                local px0 = m_floor(cx + x + 0.5)
+                local py0 = m_floor(cy - y + 0.5)
+                local px1 = m_floor(cx + nx + 0.5)
+                local py1 = m_floor(cy - ny + 0.5)
+                if size <= 1 then
+                    d_line(px0, py0, px1, py1, col)
+                else
+                    draw_thick_segment(px0, py0, px1, py1, size, col)
+                end
+                x = nx
+                y = ny
+                if i < n then
+                    h = (h + step_ang) % 360
+                end
+            end
+            d_target("screen")
+        else
+            for i = 1, n do
+                local rad = h * RAD_PER_DEG
+                x = x + step_len * m_sin(rad)
+                y = y + step_len * m_cos(rad)
+                if i < n then
+                    h = (h + step_ang) % 360
+                end
+            end
+        end
+        self._x = x
+        self._y = y
+        self._heading = (h + step_ang * 0.5) % 360
+    end
+
+    function Turtle:write(text, move, font_id)
+        local s = tostring(text or "")
+        if not state.repl.canvas_ready then init_canvas() end
+        local px = m_floor(d_width() * 0.5 + self._x + 0.5)
+        local py = m_floor(d_height() * 0.5 - self._y + 0.5)
+        local prev_font = d_font()
+        local col = self._pencolor
+        d_target("canvas")
+        if font_id then d_set_font(font_id) end
+        local adv = d_text(px, py, s, col)
+        if font_id and prev_font then d_set_font(prev_font) end
+        d_target("screen")
+        if move then
+            self._x = self._x + adv
+        end
+    end
+
+    function Turtle:pos()
+        return self._x, self._y
+    end
+    Turtle.position = Turtle.pos
+
+    function Turtle:xcor()
+        return self._x
+    end
+
+    function Turtle:ycor()
+        return self._y
+    end
+
+    function Turtle:heading()
+        return self._heading
+    end
+
+    function Turtle:showturtle()
+        self._visible = true
+    end
+    Turtle.st = Turtle.showturtle
+
+    function Turtle:hideturtle()
+        self._visible = false
+    end
+    Turtle.ht = Turtle.hideturtle
+
+    function Turtle:isvisible()
+        return self._visible
+    end
+
+    local default_turtle = new_turtle_obj()
+
+    local M = {
+        new = new_turtle_obj,
+    }
+
+    for k, fn in pairs(Turtle) do
+        if type(fn) == "function" then
+            M[k] = function(a, b, c)
+                return fn(default_turtle, a, b, c)
+            end
+        end
+    end
+
+    function M.bgcolor(c)
+        local _, bg = theme_colors()
+        if canvas_bg == nil then canvas_bg = bg end
+        if c == nil then return canvas_bg end
+        canvas_bg = parse_color(c, canvas_bg)
+        d_target("canvas")
+        d_clear(canvas_bg)
+        d_target("screen")
+        state.repl.canvas_ready = true
+        return canvas_bg
+    end
+
+    function M.clear(bg_c)
+        local _, bg = theme_colors()
+        if bg_c ~= nil then
+            canvas_bg = parse_color(bg_c, bg)
+        elseif canvas_bg == nil then
+            canvas_bg = bg
+        end
+        d_target("canvas")
+        d_clear(canvas_bg)
+        d_target("screen")
+        state.repl.canvas_ready = true
+    end
+
+    function M.reset(bg_c)
+        local fg, bg = theme_colors()
+        canvas_bg = parse_color(bg_c, bg)
+        display.target("canvas")
+        display.clear(canvas_bg)
+        display.target("screen")
+        state.repl.canvas_ready = true
+        default_turtle._x = 0.0
+        default_turtle._y = 0.0
+        default_turtle._heading = 0.0
+        default_turtle._down = true
+        default_turtle._pencolor = fg
+        default_turtle._pensize = 1
+        default_turtle._visible = true
+    end
+
+    function M.bounds()
+        local w = display.width()
+        local h = display.height()
+        local hx = math.floor(w / 2)
+        local hy = math.floor(h / 2)
+        return -hx, w - hx - 1, -(h - hy - 1), hy, w, h
+    end
+
+    function M.update()
+        present_turtle_canvas()
+        state.repl.gfx_flushed = true
+    end
+
+    function M.show()
+        present_turtle_canvas()
+        state.mode = "canvas"
+        state.repl.gfx_flushed = false
+    end
+
+    function M.done()
+        present_turtle_canvas()
+        state.repl.gfx_flushed = false
+        while true do
+            local ev = input.poll(50)
+            if ev ~= nil then
+                if ev.type == "button" then
+                    if ev.button == "key" or ev.button == "key_boot" then
+                        break
+                    end
+                elseif ev.type == "key" and ev.pressed then
+                    local k = ev.key
+                    if k == "Escape" or k == "Enter" or k == "KP_Enter" or
+                       k == "Space" or k == "F4" or k == "q" or k == "Q" or
+                       (ev.ctrl and k == "c") then
+                        break
+                    end
+                end
+            end
+        end
+    end
+    M.wait = M.done
+
+    function M.globals(target)
+        local dst = target or (state.repl and state.repl.env) or _G
+        local names = {
+            "fd", "forward", "bk", "backward", "back",
+            "lt", "left", "rt", "right",
+            "setpos", "setposition", "goto_xy", "setx", "sety",
+            "seth", "setheading", "home",
+            "pu", "penup", "up", "pd", "pendown", "down", "isdown",
+            "pencolor", "bgcolor", "pensize", "width",
+            "dot", "circle", "write", "reset",
+            "pos", "position", "xcor", "ycor", "heading", "bounds",
+            "showturtle", "st", "hideturtle", "ht", "isvisible",
+            "update", "show", "done", "wait",
+        }
+        for _, name in ipairs(names) do
+            dst[name] = M[name]
+        end
+        dst.tclear = M.clear
+        return M
+    end
+
+    turtle_module = M
+    _G.turtle = M
+    package.preload["turtle"] = function() return M end
 end
 
 local function draw_footer_prompt(prefix, value, hint, show_cursor)
@@ -1444,7 +1987,7 @@ local function draw_status_bars(total_lines, cur_line)
     elseif state.mode == "usb_msc" then
         left_ftr = "Esc / Ctrl+U / KEY = Exit"
     elseif state.mode == "repl" then
-        left_ftr = (w >= 360) and "PgUp/Dn ^L=Clr ^P=Menu exit" or "^L=Clr ^P=Menu exit"
+        left_ftr = (w >= 360) and "PgUp/Dn F4=Gfx ^L=Clr ^P=Menu exit" or "F4=Gfx ^L=Clr ^P=Menu exit"
     else
         left_ftr = string.format("L%d/%d %s", cur_line, total_lines, state.font_id)
     end
@@ -1690,6 +2233,8 @@ local function draw_editor()
         y = y + 26
         display.text(PAD_X, y, truncate_to_width("Do not remove card or power off.", w - PAD_X * 2), fg)
         display.flush()
+        return
+    elseif state.mode == "canvas" then
         return
     elseif state.mode == "repl" then
         draw_status_bars(1, 1)
@@ -2499,6 +3044,10 @@ local function handle_repl_key(ev)
     elseif k == "PageDown" then
         r.scroll = math.max(0, r.scroll - 6)
         return true
+    elseif k == "F4" then
+        present_turtle_canvas()
+        state.mode = "canvas"
+        return true
     elseif k == "Escape" then
         if #r.input > 0 or r.multi then
             r.input = ""
@@ -2598,6 +3147,15 @@ local function dispatch_key(ev)
         return handle_sd_format_confirm_key(ev)
     elseif state.mode == "repl" then
         return handle_repl_key(ev)
+    elseif state.mode == "canvas" then
+        local k = ev.key
+        if k == "Escape" or k == "Enter" or k == "KP_Enter" or
+           k == "Space" or k == "F4" or k == "Backspace" or
+           k == "q" or k == "Q" or (ev.ctrl and k == "c") then
+            state.mode = "repl"
+            return true
+        end
+        return false
     elseif state.mode == "usb_msc" then
         if ev.key == "Escape" or (ev.ctrl and ev.key == "u") then
             exit_usb_drive_mode()
@@ -2643,6 +3201,13 @@ while true do
             elseif ev.button == "key" then
                 if usb.msc_active() or state.mode == "usb_msc" then
                     exit_usb_drive_mode()
+                elseif state.mode == "canvas" then
+                    if ev.long_press then
+                        toggle_dark_mode()
+                        present_turtle_canvas()
+                    else
+                        state.mode = "repl"
+                    end
                 elseif ev.long_press then
                     toggle_dark_mode()
                 else

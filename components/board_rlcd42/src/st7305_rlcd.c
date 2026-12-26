@@ -18,6 +18,9 @@ static const char *TAG = "st7305_rlcd";
 static esp_lcd_panel_io_handle_t s_io_handle = NULL;
 static uint8_t *s_fbs[2] = {NULL, NULL};
 static uint8_t s_draw_idx = 0;
+static uint8_t *s_screen_fb = NULL;
+static uint8_t *s_canvas_fb = NULL;
+static bool s_target_canvas = false;
 static uint8_t *s_fb = NULL;
 static SemaphoreHandle_t s_dma_done_sem = NULL;
 static SemaphoreHandle_t s_te_sem = NULL;
@@ -208,7 +211,8 @@ esp_err_t rlcd_init(rlcd_rotation_t initial_rotation)
         memset(s_fbs[1], 0xFF, RLCD_BUFFER_BYTES);
     }
     s_draw_idx = 0;
-    s_fb = s_fbs[0];
+    s_screen_fb = s_fbs[0];
+    s_fb = s_target_canvas && s_canvas_fb ? s_canvas_fb : s_screen_fb;
 
     rlcd_fonts_init();
     rlcd_set_rotation(initial_rotation);
@@ -247,6 +251,9 @@ esp_err_t rlcd_init(rlcd_rotation_t initial_rotation)
 
 void rlcd_set_rotation(rlcd_rotation_t rotation)
 {
+    if (s_rotation != rotation && s_canvas_fb != NULL) {
+        memset(s_canvas_fb, 0xFF, RLCD_BUFFER_BYTES);
+    }
     s_rotation = rotation;
     if (rotation == RLCD_ROTATION_LANDSCAPE) {
         s_width = 400;
@@ -357,6 +364,163 @@ void rlcd_draw_rect(int16_t x, int16_t y, int16_t w, int16_t h, bool black)
     rlcd_draw_vline(x + w - 1, y, h, black);
 }
 
+enum {
+    CLIP_LEFT   = 1 << 0,
+    CLIP_RIGHT  = 1 << 1,
+    CLIP_BOTTOM = 1 << 2,
+    CLIP_TOP    = 1 << 3,
+};
+
+static uint8_t clip_outcode(int32_t x, int32_t y, int32_t xmax, int32_t ymax)
+{
+    uint8_t code = 0;
+    if (x < 0) code |= CLIP_LEFT;
+    else if (x > xmax) code |= CLIP_RIGHT;
+    if (y < 0) code |= CLIP_TOP;
+    else if (y > ymax) code |= CLIP_BOTTOM;
+    return code;
+}
+
+void rlcd_draw_line(int16_t x0, int16_t y0, int16_t x1, int16_t y1, bool black)
+{
+    if (s_fb == NULL) {
+        return;
+    }
+    if (y0 == y1) {
+        int16_t xmin = (x0 < x1) ? x0 : x1;
+        int16_t w = (int16_t)(((x0 < x1) ? (x1 - x0) : (x0 - x1)) + 1);
+        rlcd_draw_hline(xmin, y0, w, black);
+        return;
+    }
+    if (x0 == x1) {
+        int16_t ymin = (y0 < y1) ? y0 : y1;
+        int16_t h = (int16_t)(((y0 < y1) ? (y1 - y0) : (y0 - y1)) + 1);
+        rlcd_draw_vline(x0, ymin, h, black);
+        return;
+    }
+
+    int32_t xmax = (int32_t)s_width - 1;
+    int32_t ymax = (int32_t)s_height - 1;
+    int32_t ax = x0, ay = y0, bx = x1, by = y1;
+    uint8_t out0 = clip_outcode(ax, ay, xmax, ymax);
+    uint8_t out1 = clip_outcode(bx, by, xmax, ymax);
+
+    while (true) {
+        if ((out0 | out1) == 0) {
+            break;
+        }
+        if ((out0 & out1) != 0) {
+            return;
+        }
+        uint8_t out = out0 ? out0 : out1;
+        int32_t nx = 0, ny = 0;
+        if (out & CLIP_BOTTOM) {
+            nx = ax + (int32_t)(((int64_t)(bx - ax) * (ymax - ay)) / (by - ay));
+            ny = ymax;
+        } else if (out & CLIP_TOP) {
+            nx = ax + (int32_t)(((int64_t)(bx - ax) * (0 - ay)) / (by - ay));
+            ny = 0;
+        } else if (out & CLIP_RIGHT) {
+            ny = ay + (int32_t)(((int64_t)(by - ay) * (xmax - ax)) / (bx - ax));
+            nx = xmax;
+        } else {
+            ny = ay + (int32_t)(((int64_t)(by - ay) * (0 - ax)) / (bx - ax));
+            nx = 0;
+        }
+        if (out == out0) {
+            ax = nx;
+            ay = ny;
+            out0 = clip_outcode(ax, ay, xmax, ymax);
+        } else {
+            bx = nx;
+            by = ny;
+            out1 = clip_outcode(bx, by, xmax, ymax);
+        }
+    }
+
+    int32_t dx = (bx > ax) ? (bx - ax) : (ax - bx);
+    int32_t sx = (ax < bx) ? 1 : -1;
+    int32_t dy = -((by > ay) ? (by - ay) : (ay - by));
+    int32_t sy = (ay < by) ? 1 : -1;
+    int32_t err = dx + dy;
+
+    while (true) {
+        set_pixel_unchecked((uint16_t)ax, (uint16_t)ay, black);
+        if (ax == bx && ay == by) {
+            break;
+        }
+        int32_t e2 = 2 * err;
+        if (e2 >= dy) {
+            err += dy;
+            ax += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            ay += sy;
+        }
+    }
+}
+
+void rlcd_draw_circle(int16_t cx, int16_t cy, int16_t r, bool black)
+{
+    if (s_fb == NULL || r < 0) {
+        return;
+    }
+    if (r == 0) {
+        rlcd_set_pixel(cx, cy, black);
+        return;
+    }
+    int32_t x = r;
+    int32_t y = 0;
+    int32_t err = 1 - x;
+
+    while (x >= y) {
+        rlcd_set_pixel((int16_t)(cx + x), (int16_t)(cy + y), black);
+        rlcd_set_pixel((int16_t)(cx + y), (int16_t)(cy + x), black);
+        rlcd_set_pixel((int16_t)(cx - y), (int16_t)(cy + x), black);
+        rlcd_set_pixel((int16_t)(cx - x), (int16_t)(cy + y), black);
+        rlcd_set_pixel((int16_t)(cx - x), (int16_t)(cy - y), black);
+        rlcd_set_pixel((int16_t)(cx - y), (int16_t)(cy - x), black);
+        rlcd_set_pixel((int16_t)(cx + y), (int16_t)(cy - x), black);
+        rlcd_set_pixel((int16_t)(cx + x), (int16_t)(cy - y), black);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+void rlcd_fill_circle(int16_t cx, int16_t cy, int16_t r, bool black)
+{
+    if (s_fb == NULL || r < 0) {
+        return;
+    }
+    if (r == 0) {
+        rlcd_set_pixel(cx, cy, black);
+        return;
+    }
+    int32_t x = r;
+    int32_t y = 0;
+    int32_t err = 1 - x;
+
+    while (x >= y) {
+        rlcd_draw_hline((int16_t)(cx - x), (int16_t)(cy + y), (int16_t)(2 * x + 1), black);
+        rlcd_draw_hline((int16_t)(cx - x), (int16_t)(cy - y), (int16_t)(2 * x + 1), black);
+        rlcd_draw_hline((int16_t)(cx - y), (int16_t)(cy + x), (int16_t)(2 * y + 1), black);
+        rlcd_draw_hline((int16_t)(cx - y), (int16_t)(cy - x), (int16_t)(2 * y + 1), black);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
 int rlcd_draw_text(const rlcd_font_t *font, int16_t x, int16_t y, const char *text, bool black)
 {
     if (s_fb == NULL || text == NULL) {
@@ -404,9 +568,63 @@ int rlcd_draw_text(const rlcd_font_t *font, int16_t x, int16_t y, const char *te
     return cursor_x - x;
 }
 
+static esp_err_t ensure_canvas_allocated(void)
+{
+    if (s_canvas_fb != NULL) {
+        return ESP_OK;
+    }
+    s_canvas_fb = (uint8_t *)heap_caps_malloc(RLCD_BUFFER_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_canvas_fb == NULL) {
+        s_canvas_fb = (uint8_t *)heap_caps_malloc(RLCD_BUFFER_BYTES, MALLOC_CAP_8BIT);
+    }
+    if (s_canvas_fb == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate %d-byte offscreen canvas", RLCD_BUFFER_BYTES);
+        return ESP_ERR_NO_MEM;
+    }
+    memset(s_canvas_fb, 0xFF, RLCD_BUFFER_BYTES);
+    return ESP_OK;
+}
+
+esp_err_t rlcd_set_target_canvas(bool use_canvas)
+{
+    if (s_screen_fb == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (use_canvas) {
+        esp_err_t err = ensure_canvas_allocated();
+        if (err != ESP_OK) {
+            return err;
+        }
+        s_target_canvas = true;
+        s_fb = s_canvas_fb;
+    } else {
+        s_target_canvas = false;
+        s_fb = s_screen_fb;
+    }
+    return ESP_OK;
+}
+
+bool rlcd_get_target_canvas(void)
+{
+    return s_target_canvas;
+}
+
+esp_err_t rlcd_canvas_blit(void)
+{
+    if (s_screen_fb == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = ensure_canvas_allocated();
+    if (err != ESP_OK) {
+        return err;
+    }
+    memcpy(s_screen_fb, s_canvas_fb, RLCD_BUFFER_BYTES);
+    return ESP_OK;
+}
+
 esp_err_t rlcd_flush(void)
 {
-    if (s_io_handle == NULL || s_fb == NULL) {
+    if (s_io_handle == NULL || s_screen_fb == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -421,7 +639,7 @@ esp_err_t rlcd_flush(void)
         xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(35));
     }
 
-    const uint8_t *tx_buf = s_fb;
+    const uint8_t *tx_buf = s_screen_fb;
     static const uint8_t r2a[] = {0x12, 0x2A};
     static const uint8_t r2b[] = {0x00, 0xC7};
     send_cmd_bytes(0x2A, r2a, sizeof(r2a));
@@ -438,8 +656,11 @@ esp_err_t rlcd_flush(void)
 
     if (s_fbs[1] != NULL) {
         s_draw_idx ^= 1U;
-        s_fb = s_fbs[s_draw_idx];
-        memcpy(s_fb, tx_buf, RLCD_BUFFER_BYTES);
+        s_screen_fb = s_fbs[s_draw_idx];
+        memcpy(s_screen_fb, tx_buf, RLCD_BUFFER_BYTES);
+        if (!s_target_canvas) {
+            s_fb = s_screen_fb;
+        }
     } else if (s_dma_done_sem != NULL) {
         /* Single-buffer fallback: wait for DMA so subsequent draws cannot overwrite tx_buf */
         xSemaphoreTake(s_dma_done_sem, portMAX_DELAY);

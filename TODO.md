@@ -71,7 +71,11 @@
   - Add a read-only e-reader mode usable entirely without a BLE keyboard using the onboard `KEY` and `BOOT` buttons (e.g., page forward/back, reading progress/bookmarks, and exiting back to editor mode).
 - [x] **Lua REPL:**
   - Implemented interactive on-device Lua REPL (`mono-16b`) launched from `Ctrl+P` preferences/settings, supporting common filesystem operations (`ls`, `cd`, `pwd`, `cat`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `df`), running `.lua` scripts (`run`/`dofile`/`loadfile`), command history, scrollback, multi-line input, and `exit` to return to the editor.
+- [x] **Turtle Graphics & Canvas Mode (Batch Mode):**
+  - Added clipped Bresenham `rlcd_draw_line()`, `rlcd_draw_circle()`/`rlcd_fill_circle()`, and a persistent 15 KB PSRAM offscreen canvas (`display.line`, `display.circle`, `display.target`, `display.canvas_blit`), Batch Mode `turtle` library (`turtle.update`/`turtle.done`/`turtle.show`), `F4` Canvas View toggle, `Ctrl+C` script interrupt hook, and `REPL_Guide.md`.
+- [x] **Turtle Graphics Hardware QA:**
+  - Verified on-device graphics operations via `turtle_test.lua` (`display.line`: `7380 /s`, `turtle.fd`: `5128 /s`, `display.circle`: `3333 /s`, `turtle.circle`: `2857 /s`, `turtle.update`: `37.3 ms` / `26.8 FPS`).
 - [ ] **Lua REPL Hardware QA:**
-  - Verify Lua REPL launch from `Ctrl+P`, expression/multi-line evaluation, filesystem commands across `/lfs` and `/sdcard`, executing a `.lua` file, Dark/Light & landscape/portrait rendering, and `exit` back to the editor on-device.
+  - Verify Lua REPL launch from `Ctrl+P`, expression/multi-line evaluation, filesystem commands across `/lfs` and `/sdcard`, Dark/Light & landscape/portrait rendering, `F4` canvas view toggle, `Ctrl+C` script abort, and `exit` back to the editor on-device.
 - [ ] **UART / Serial Console Keyboard Input Evaluation:**
   - Evaluate whether there is a real need for USB Serial/JTAG or UART keyboard input support (e.g., for testing via `idf.py monitor` without local echo).
